@@ -1306,7 +1306,7 @@ class Dice3DOverlay:
         # Badge di stato
         if is_crit:
             import re as _re_dice
-            if _re_dice.search(r'\bd(?:100|%)\b', form.lower()) or any(d.model.name == "d100" for d in self.dice):
+            if _re_dice.search(r'(?:^|\b|\d)d(?:100\b|%)', form.lower()) or any(d.model.name == "d100" for d in self.dice):
                 badge = _t("dice_banner_nat100_crit")
             else:
                 badge = _t("dice_banner_nat20_crit")
