@@ -1,11 +1,14 @@
 """ClientGUI reaction & saving-throw prompt dialog mixin."""
 
+from collections import deque
 import tkinter as tk
 from tkinter import ttk
 
+from common.i18n import _t
 from common.protocol import (
     make_reaction_response,
     make_save_result,
+    make_submit_initiative,
     make_update_full_sheet_request,
 )
 from common.theme import (
@@ -17,7 +20,87 @@ from common.theme import (
 
 
 class ClientReactionPromptsMixin:
-    """Mixin encapsulating interactive reaction and saving-throw prompt windows on ClientGUI."""
+    """Mixin encapsulating interactive reaction, save, initiative & vote prompt windows on ClientGUI."""
+
+    def _ensure_prompt_queue_state(self):
+        if not hasattr(self, "_combat_prompt_queue") or self._combat_prompt_queue is None:
+            self._combat_prompt_queue = deque()
+        if not hasattr(self, "_active_combat_prompt"):
+            self._active_combat_prompt = None
+
+    def _enqueue_combat_prompt(self, kind: str, data: dict):
+        self._ensure_prompt_queue_state()
+        self._combat_prompt_queue.append((kind, data or {}))
+        active = getattr(self, "_active_combat_prompt", None)
+        if active is not None:
+            try:
+                if active.winfo_exists():
+                    return
+            except Exception:
+                pass
+            self._active_combat_prompt = None
+        self._show_next_combat_prompt()
+
+    def _show_next_combat_prompt(self):
+        self._ensure_prompt_queue_state()
+        active = getattr(self, "_active_combat_prompt", None)
+        if active is not None:
+            try:
+                if active.winfo_exists():
+                    return
+            except Exception:
+                pass
+            self._active_combat_prompt = None
+        while self._combat_prompt_queue:
+            kind, pdata = self._combat_prompt_queue.popleft()
+            if kind == "reaction":
+                self._show_reaction_prompt(pdata)
+            elif kind == "save":
+                self._show_save_prompt(pdata)
+            elif kind == "initiative":
+                self._show_initiative_prompt(pdata)
+            elif kind == "long_rest_vote":
+                self._show_long_rest_vote_prompt(pdata)
+            active_now = getattr(self, "_active_combat_prompt", None)
+            if active_now is not None:
+                try:
+                    if active_now.winfo_exists():
+                        return
+                except Exception:
+                    pass
+                self._active_combat_prompt = None
+
+    def _finish_combat_prompt(self, win):
+        if win is not None:
+            try:
+                win.grab_release()
+            except Exception:
+                pass
+            try:
+                if win.winfo_exists():
+                    win.destroy()
+            except Exception:
+                pass
+        if getattr(self, "_active_combat_prompt", None) is win:
+            self._active_combat_prompt = None
+        if hasattr(self, "_show_next_combat_prompt"):
+            self._show_next_combat_prompt()
+
+    def _make_prompt_dialog(self, title: str, min_w: int = 380, min_h: int = 200, geom: str = None):
+        win = tk.Toplevel(self.master)
+        win.transient(self.master)
+        win.title(title)
+        if geom:
+            win.geometry(geom)
+        else:
+            win.minsize(min_w, min_h)
+        apply_modern_window_style(win)
+        self._active_combat_prompt = win
+        try:
+            win.grab_set()
+        except Exception:
+            pass
+        return win
 
     def _get_available_reaction_slots(self, min_level: int = 1):
         """Ritorna la lista ordinata di livelli di slot disponibili >= min_level (inclusi Patti Warlock)."""
@@ -70,17 +153,23 @@ class ClientReactionPromptsMixin:
         return consumed
 
     def handle_prompt_reaction(self, data):
+        if hasattr(self, "_enqueue_combat_prompt"):
+            self._enqueue_combat_prompt("reaction", data or {})
+        else:
+            self._show_reaction_prompt(data or {})
+
+    def _show_reaction_prompt(self, data):
         reaction_type = data.get("reaction_type")
         source_name = data.get("source_name", "Un'entità")
         details = data.get("details", {})
 
+        if getattr(self, "reaction_spent", False):
+            self.network.send(make_reaction_response(reaction_type, False, self.name, source_name, details))
+            return
+
         if reaction_type == "OPPORTUNITY_ATTACK":
-            win = tk.Toplevel(self.master)
-            win.transient(self.master)
-            win.grab_set()
-            apply_modern_window_style(win)
-            win.title("⚔️ Attacco d'Opportunità (Reazione)")
-            win.minsize(420, 200)
+            win = self._make_prompt_dialog("⚔️ Attacco d'Opportunità (Reazione)", 420, 200)
+            resolved = {"done": False}
 
             w_lbl = details.get("weapon_name") or "arma da mischia"
             tk.Label(win, text="⚔️ REAZIONE: ATTACCO D'OPPORTUNITÀ", font=("Georgia", 13, "bold"), fg="#F59E0B", bg="#1E2024").pack(fill=tk.X, pady=8)
@@ -91,16 +180,22 @@ class ClientReactionPromptsMixin:
             btn_frame.pack(pady=12)
 
             def accept():
+                if resolved["done"]:
+                    return
+                resolved["done"] = True
                 self.reaction_spent = True
                 if hasattr(self, "update_action_economy_ui"):
                     self.update_action_economy_ui()
                 self.network.send(make_reaction_response("OPPORTUNITY_ATTACK", True, self.name, source_name, details))
                 self.show_toast(f"Attacco d'Opportunità sferrato contro {source_name}!", title="⚔️ Reazione Usata", toast_type="success")
-                win.destroy()
+                self._finish_combat_prompt(win)
 
             def decline():
+                if resolved["done"]:
+                    return
+                resolved["done"] = True
                 self.network.send(make_reaction_response("OPPORTUNITY_ATTACK", False, self.name, source_name, details))
-                win.destroy()
+                self._finish_combat_prompt(win)
 
             win.protocol("WM_DELETE_WINDOW", decline)
             win.bind("<Escape>", lambda e: decline())
@@ -108,12 +203,8 @@ class ClientReactionPromptsMixin:
             ttk.Button(btn_frame, text="Ignora", command=decline).pack(side=tk.LEFT, padx=6)
 
         elif reaction_type == "SHIELD_SPELL":
-            win = tk.Toplevel(self.master)
-            win.transient(self.master)
-            win.grab_set()
-            apply_modern_window_style(win)
-            win.title("🛡️ Reazione: Incantesimo Scudo")
-            win.minsize(440, 220)
+            win = self._make_prompt_dialog("🛡️ Reazione: Incantesimo Scudo", 440, 220)
+            resolved = {"done": False}
 
             hit_roll = details.get("hit_roll", 15)
             atk_weapon = details.get("weapon_name", "un attacco")
@@ -129,21 +220,28 @@ class ClientReactionPromptsMixin:
             avail_shield = self._get_available_reaction_slots(min_level=1)
 
             def accept():
+                if resolved["done"]:
+                    return
+                resolved["done"] = True
                 send_details = dict(details) if isinstance(details, dict) else {}
-                if avail_shield:
-                    send_details["slot_level"] = avail_shield[0]
-                    if self._consume_reaction_slot_local(min_level=1, prefer_level=avail_shield[0]):
+                live_slots = self._get_available_reaction_slots(min_level=1)
+                if live_slots:
+                    send_details["slot_level"] = live_slots[0]
+                    if self._consume_reaction_slot_local(min_level=1, prefer_level=live_slots[0]):
                         send_details["slot_consumed"] = True
                 self.reaction_spent = True
                 if hasattr(self, "update_action_economy_ui"):
                     self.update_action_economy_ui()
                 self.network.send(make_reaction_response("SHIELD_SPELL", True, self.name, source_name, send_details))
                 self.show_toast("Incantesimo Scudo attivato! (+5 CA)", title="🛡️ Scudo", toast_type="success")
-                win.destroy()
+                self._finish_combat_prompt(win)
 
             def decline():
+                if resolved["done"]:
+                    return
+                resolved["done"] = True
                 self.network.send(make_reaction_response("SHIELD_SPELL", False, self.name, source_name, details))
-                win.destroy()
+                self._finish_combat_prompt(win)
 
             win.protocol("WM_DELETE_WINDOW", decline)
             win.bind("<Escape>", lambda e: decline())
@@ -154,12 +252,8 @@ class ClientReactionPromptsMixin:
         elif reaction_type == "UNCANNY_DODGE":
             dmg_taken = int(details.get("damage_taken", 0) or 0)
             wep_name = details.get("weapon_name", "Attacco")
-            win = tk.Toplevel(self.master)
-            win.title("🗡️ Schivata Prodigiosa (Reazione)")
-            win.geometry("420x210")
-            win.transient(self.master)
-            win.grab_set()
-            apply_modern_window_style(win)
+            win = self._make_prompt_dialog("🗡️ Schivata Prodigiosa (Reazione)", geom="420x210")
+            resolved = {"done": False}
             ttk.Label(
                 win,
                 text=f"{source_name} ti ha colpito con {wep_name} infliggendo {dmg_taken} danni!\nVuoi usare la tua Reazione per Schivata Prodigiosa (danni dimezzati a {dmg_taken // 2})?",
@@ -169,13 +263,19 @@ class ClientReactionPromptsMixin:
             btn_frame = ttk.Frame(win)
             btn_frame.pack(pady=8)
             def accept_ud():
+                if resolved["done"]:
+                    return
+                resolved["done"] = True
                 self.reaction_spent = True
                 self.update_action_economy_ui()
                 self.network.send(make_reaction_response("UNCANNY_DODGE", True, self.name, source_name, details))
-                win.destroy()
+                self._finish_combat_prompt(win)
             def decline_ud():
+                if resolved["done"]:
+                    return
+                resolved["done"] = True
                 self.network.send(make_reaction_response("UNCANNY_DODGE", False, self.name, source_name, details))
-                win.destroy()
+                self._finish_combat_prompt(win)
             win.protocol("WM_DELETE_WINDOW", decline_ud)
             win.bind("<Escape>", lambda e: decline_ud())
             ttk.Button(btn_frame, text="🗡️ Dimezza Danni (Reazione)", command=accept_ud, style="Primary.TButton").pack(side=tk.LEFT, padx=6)
@@ -184,12 +284,8 @@ class ClientReactionPromptsMixin:
         elif reaction_type == "COUNTERSPELL":
             spell_name_cs = details.get("spell_name", "Incantesimo")
             spell_lvl_cs = int(details.get("spell_level", 3) or 3)
-            win = tk.Toplevel(self.master)
-            win.title("✋ Reazione: Controincantesimo")
-            win.geometry("450x255")
-            win.transient(self.master)
-            win.grab_set()
-            apply_modern_window_style(win)
+            win = self._make_prompt_dialog("✋ Reazione: Controincantesimo", geom="450x255")
+            resolved = {"done": False}
             ttk.Label(
                 win,
                 text=f"{source_name} sta lanciando {spell_name_cs} (Liv. {spell_lvl_cs})!\nVuoi usare la tua Reazione per lanciare Controincantesimo?",
@@ -207,6 +303,9 @@ class ClientReactionPromptsMixin:
             btn_frame = ttk.Frame(win)
             btn_frame.pack(pady=10)
             def accept_cs():
+                if resolved["done"]:
+                    return
+                resolved["done"] = True
                 try:
                     use_lvl = int(slot_var.get() or 3)
                 except (TypeError, ValueError):
@@ -218,10 +317,13 @@ class ClientReactionPromptsMixin:
                 self.reaction_spent = True
                 self.update_action_economy_ui()
                 self.network.send(make_reaction_response("COUNTERSPELL", True, self.name, source_name, cs_details))
-                win.destroy()
+                self._finish_combat_prompt(win)
             def decline_cs():
+                if resolved["done"]:
+                    return
+                resolved["done"] = True
                 self.network.send(make_reaction_response("COUNTERSPELL", False, self.name, source_name, details))
-                win.destroy()
+                self._finish_combat_prompt(win)
             win.protocol("WM_DELETE_WINDOW", decline_cs)
             win.bind("<Escape>", lambda e: decline_cs())
             cs_btn = ttk.Button(
@@ -240,11 +342,8 @@ class ClientReactionPromptsMixin:
 
         elif reaction_type in ("ABSORB_ELEMENTS", "HELLISH_REBUKE", "SILVERY_BARBS"):
             slot_choices = self._get_available_reaction_slots(min_level=1)
-            win = tk.Toplevel(self.master)
-            win.geometry("450x255")
-            win.transient(self.master)
-            win.grab_set()
-            apply_modern_window_style(win)
+            win = self._make_prompt_dialog("✨ Reazione", geom="450x255")
+            resolved = {"done": False}
             slot_var = tk.StringVar(value=str(slot_choices[0] if slot_choices else 1))
             dmg_tp = details.get("damage_type", "Fuoco")
             dmg_inc = int(details.get("dmg_to_hp", details.get("dmg_dealt", 0)) or 0)
@@ -280,23 +379,30 @@ class ClientReactionPromptsMixin:
             btn_frame = ttk.Frame(win)
             btn_frame.pack(pady=10)
             def accept_rx():
+                if resolved["done"]:
+                    return
+                resolved["done"] = True
                 try:
                     use_lvl = int(slot_var.get() or 1)
                 except (TypeError, ValueError):
                     use_lvl = 1
                 rx_details = dict(details) if isinstance(details, dict) else {}
-                rx_details["slot_level"] = use_lvl if reaction_type != "SILVERY_BARBS" else (slot_choices[0] if slot_choices else 1)
+                live_slots = self._get_available_reaction_slots(min_level=1)
+                rx_details["slot_level"] = use_lvl if reaction_type != "SILVERY_BARBS" else (live_slots[0] if live_slots else 1)
                 if self._consume_reaction_slot_local(min_level=1, prefer_level=rx_details["slot_level"]):
                     rx_details["slot_consumed"] = True
                 self.reaction_spent = True
                 if hasattr(self, "update_action_economy_ui"):
                     self.update_action_economy_ui()
                 self.network.send(make_reaction_response(reaction_type, True, self.name, source_name, rx_details))
-                win.destroy()
+                self._finish_combat_prompt(win)
 
             def decline_rx():
+                if resolved["done"]:
+                    return
+                resolved["done"] = True
                 self.network.send(make_reaction_response(reaction_type, False, self.name, source_name, details))
-                win.destroy()
+                self._finish_combat_prompt(win)
 
             win.protocol("WM_DELETE_WINDOW", decline_rx)
             win.bind("<Escape>", lambda e: decline_rx())
@@ -317,12 +423,8 @@ class ClientReactionPromptsMixin:
 
         elif reaction_type == "DEFLECT_MISSILES":
             inc_dmg = int(details.get("incoming_damage", 0) or 0)
-            win = tk.Toplevel(self.master)
-            win.title("🥋 Reazione: Deflettere Missili")
-            win.geometry("420x210")
-            win.transient(self.master)
-            win.grab_set()
-            apply_modern_window_style(win)
+            win = self._make_prompt_dialog("🥋 Reazione: Deflettere Missili", geom="420x210")
+            resolved = {"done": False}
             ttk.Label(
                 win,
                 text=f"{source_name} ti ha colpito a distanza infliggendo {inc_dmg} danni!\nVuoi usare la tua Reazione per Deflettere Missili (1d10 + DES + Liv. Monaco)?",
@@ -332,13 +434,19 @@ class ClientReactionPromptsMixin:
             btn_frame = ttk.Frame(win)
             btn_frame.pack(pady=8)
             def accept_dm():
+                if resolved["done"]:
+                    return
+                resolved["done"] = True
                 self.reaction_spent = True
                 self.update_action_economy_ui()
                 self.network.send(make_reaction_response("DEFLECT_MISSILES", True, self.name, source_name, details))
-                win.destroy()
+                self._finish_combat_prompt(win)
             def decline_dm():
+                if resolved["done"]:
+                    return
+                resolved["done"] = True
                 self.network.send(make_reaction_response("DEFLECT_MISSILES", False, self.name, source_name, details))
-                win.destroy()
+                self._finish_combat_prompt(win)
             win.protocol("WM_DELETE_WINDOW", decline_dm)
             win.bind("<Escape>", lambda e: decline_dm())
             ttk.Button(btn_frame, text="🥋 Defletti Missile (Reazione)", command=accept_dm, style="Primary.TButton").pack(side=tk.LEFT, padx=6)
@@ -351,29 +459,37 @@ class ClientReactionPromptsMixin:
                 "DAMPEN_ELEMENTS": ("🌿 Reazione: Smorzare Elementi", f"{source_name} infligge danni da {details.get('damage_type', 'elemento')}!\nVuoi dimezzare i danni con Resistenza in Reazione?", "🌿 Smorza (Dimezza)"),
             }
             dlg_t, dlg_msg, btn_txt = title_map[reaction_type]
-            win = tk.Toplevel(self.master)
-            win.title(dlg_t)
-            win.geometry("430x210")
-            win.transient(self.master)
-            win.grab_set()
-            apply_modern_window_style(win)
+            win = self._make_prompt_dialog(dlg_t, geom="430x210")
+            resolved = {"done": False}
             ttk.Label(win, text=dlg_msg, wraplength=400, justify="center").pack(pady=16, padx=14)
             btn_frame = ttk.Frame(win)
             btn_frame.pack(pady=8)
             def accept_gen():
+                if resolved["done"]:
+                    return
+                resolved["done"] = True
                 self.reaction_spent = True
                 self.update_action_economy_ui()
                 self.network.send(make_reaction_response(reaction_type, True, self.name, source_name, details))
-                win.destroy()
+                self._finish_combat_prompt(win)
             def decline_gen():
+                if resolved["done"]:
+                    return
+                resolved["done"] = True
                 self.network.send(make_reaction_response(reaction_type, False, self.name, source_name, details))
-                win.destroy()
+                self._finish_combat_prompt(win)
             win.protocol("WM_DELETE_WINDOW", decline_gen)
             win.bind("<Escape>", lambda e: decline_gen())
             ttk.Button(btn_frame, text=btn_txt, command=accept_gen, style="Primary.TButton").pack(side=tk.LEFT, padx=6)
             ttk.Button(btn_frame, text="Ignora", command=decline_gen).pack(side=tk.LEFT, padx=6)
 
     def handle_prompt_save(self, data):
+        if hasattr(self, "_enqueue_combat_prompt"):
+            self._enqueue_combat_prompt("save", data or {})
+        else:
+            self._show_save_prompt(data or {})
+
+    def _show_save_prompt(self, data):
         stat = data.get("stat")
         dc = data.get("dc")
         damage_formula = data.get("damage_formula")
@@ -394,12 +510,8 @@ class ClientReactionPromptsMixin:
         eff_adv = has_advantage and not has_disadvantage
         eff_dis = has_disadvantage and not has_advantage
 
-        win = tk.Toplevel(self.master)
-        win.transient(self.master)
-        win.grab_set()
-        win.title("Tiro Salvezza Richiesto!")
-        win.minsize(360, 260)
-        apply_modern_window_style(win)
+        win = self._make_prompt_dialog("Tiro Salvezza Richiesto!", 360, 260)
+        resolved = {"done": False}
 
         ttk.Label(win, text=f"{source_name} richiede un TS!", font=("Georgia", 12, "bold"), foreground="#D4AF37").pack(pady=(10, 5))
         ttk.Label(win, text=f"Statistica: {stat} | CD: {dc}").pack(pady=5)
@@ -412,6 +524,9 @@ class ClientReactionPromptsMixin:
             ttk.Label(win, text=f"Danno potenziale: {damage_formula}").pack()
 
         def do_roll():
+            if resolved["done"]:
+                return
+            resolved["done"] = True
             from common.dice import roll_dice
             mod = 0
             if self.active_character:
@@ -443,7 +558,83 @@ class ClientReactionPromptsMixin:
                 )
 
             self.network.send(make_save_result(stat, res["total"], is_crit, is_fail, dc, damage_formula, half_on_success, source_name, damage_type=damage_type))
-            win.destroy()
+            ClientReactionPromptsMixin._finish_combat_prompt(self, win)
 
+        win.protocol("WM_DELETE_WINDOW", do_roll)
+        win.bind("<Escape>", lambda e: do_roll())
         btn_suffix = " [Vantaggio]" if eff_adv else (" [Svantaggio]" if eff_dis else "")
         ttk.Button(win, text=f"Tira Salvezza ({stat}){btn_suffix}", command=do_roll, style="Danger.TButton").pack(pady=20)
+
+    def _show_initiative_prompt(self, data):
+        win = tk.Toplevel(self.master)
+        win.transient(self.master)
+        try:
+            win.grab_set()
+        except Exception:
+            pass
+        win.title("Iniziativa")
+        win.minsize(300, 200)
+        apply_modern_window_style(win)
+        if hasattr(self, "_active_combat_prompt"):
+            self._active_combat_prompt = win
+
+        resolved = {"done": False}
+        ttk.Label(win, text="Combattimento Iniziato!", font=("Georgia", 14, "bold"), foreground="#D4AF37").pack(pady=10)
+        ttk.Label(win, text="Tira l'Iniziativa:").pack(pady=5)
+
+        if self.active_character and hasattr(self.active_character, "get_initiative_bonus"):
+            mod = self.active_character.get_initiative_bonus()
+        else:
+            mod = getattr(self.active_character, "initiative", 0) if self.active_character else 0
+        ttk.Label(win, text=f"Il tuo modificatore è: {mod:+d}").pack(pady=5)
+
+        def roll():
+            if resolved["done"]:
+                return
+            resolved["done"] = True
+            import random
+            roll_val = random.randint(1, 20)
+            total = roll_val + mod
+            self.network.send(make_submit_initiative(total))
+            self.log_to_chat(f"Hai tirato iniziativa: {roll_val} + {mod} = {total}", "Globale", "orange")
+            ClientReactionPromptsMixin._finish_combat_prompt(self, win)
+
+        win.protocol("WM_DELETE_WINDOW", roll)
+        win.bind("<Escape>", lambda e: roll())
+        ttk.Button(win, text="Tira 1d20 + Iniziativa", command=roll, style="Primary.TButton").pack(pady=15)
+
+    def _show_long_rest_vote_prompt(self, data):
+        initiator = (data or {}).get("initiator", "Qualcuno")
+        win = tk.Toplevel(self.master)
+        win.transient(self.master)
+        try:
+            win.grab_set()
+        except Exception:
+            pass
+        win.title(_t("long_rest_vote_title", default="Voto Riposo Lungo"))
+        win.minsize(380, 175)
+        apply_modern_window_style(win)
+        if hasattr(self, "_active_combat_prompt"):
+            self._active_combat_prompt = win
+
+        resolved = {"done": False}
+        msg_txt = _t(
+            "long_rest_vote_msg",
+            initiator=initiator,
+            default=f"{initiator} propone un Riposo Lungo. Questo resetterà slot, salute e dadi vita.\n\nSei d'accordo?",
+        )
+        ttk.Label(win, text=msg_txt, wraplength=350, justify="center").pack(padx=16, pady=(16, 12))
+        btn_row = ttk.Frame(win)
+        btn_row.pack(pady=(0, 14))
+
+        def vote(ans: bool):
+            if resolved["done"]:
+                return
+            resolved["done"] = True
+            self.network.send({"type": "LONG_REST_VOTE", "data": {"vote": ans}})
+            ClientReactionPromptsMixin._finish_combat_prompt(self, win)
+
+        win.protocol("WM_DELETE_WINDOW", lambda: vote(False))
+        win.bind("<Escape>", lambda e: vote(False))
+        ttk.Button(btn_row, text=_t("btn_vote_yes", default="🌙 Accetta Riposo Lungo"), command=lambda: vote(True), style="Primary.TButton").pack(side=tk.LEFT, padx=6)
+        ttk.Button(btn_row, text=_t("btn_vote_no", default="✕ Rifiuta"), command=lambda: vote(False)).pack(side=tk.LEFT, padx=6)

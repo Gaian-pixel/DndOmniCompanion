@@ -388,6 +388,16 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
             self.btn_dodge.config(text=_t("btn_dodge"))
         if hasattr(self, 'btn_help'):
             self.btn_help.config(text=_t("btn_help"))
+        if hasattr(self, 'btn_quick_connect'):
+            self.btn_quick_connect.config(text=_t("btn_quick_connect", default="🔗 Connetti"))
+        if hasattr(self, 'btn_grapple'):
+            self.btn_grapple.config(text=_t("btn_grapple", default="🤼 Lotta"))
+        if hasattr(self, 'btn_shove'):
+            self.btn_shove.config(text=_t("btn_shove", default="💨 Spingi"))
+        if hasattr(self, 'btn_ammo'):
+            self.btn_ammo.config(text=_t("btn_ammo", default="🏹 Munizioni"))
+        if hasattr(self, 'on_target_changed') and hasattr(self, 'map_canvas'):
+            self.on_target_changed(getattr(self.map_canvas, 'current_target_name', None))
         is_en = get_language() == "en"
         if hasattr(self, 'btn_stand_up'):
             self.btn_stand_up.config(text="⬆️ Stand Up" if is_en else "⬆️ Alzati")
@@ -728,7 +738,7 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
         status_bar.pack(fill=tk.X, pady=(0, 6))
         self.status_label = ttk.Label(status_bar, text=_t("status_disconnected"), style="Danger.TLabel", font=FONT_SMALL)
         self.status_label.pack(side=tk.LEFT, anchor="w", padx=(4, 6))
-        self.btn_quick_connect = ttk.Button(status_bar, text="🔗 Connetti", style="Info.TButton", command=self.connect_to_server)
+        self.btn_quick_connect = ttk.Button(status_bar, text=_t("btn_quick_connect", default="🔗 Connetti"), style="Info.TButton", command=self.connect_to_server)
         self.btn_quick_connect.pack(side=tk.RIGHT, padx=2)
         self.audio_progress_label = ttk.Label(status_bar, text="", style="Muted.TLabel", font=FONT_SMALL)
         self.audio_progress_label.pack(side=tk.RIGHT, padx=(0, 8))
@@ -767,44 +777,48 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
         self.hero_hp_bar_fill = tk.Frame(self.hero_hp_bar_bg, bg=ACCENT_GREEN, height=12)
         self.hero_hp_bar_fill.place(x=0, y=0, width=0, relwidth=0.0, relheight=1.0)
         
-        # Badge Rapidi (CA, Velocità, Iniziativa)
+        # Badge Rapidi (Riga 1: CA, Velocità, Iniziativa)
         pill_row = tk.Frame(hero_card, bg=SURFACE_COLOR)
         pill_row.pack(fill=tk.X, pady=(4, 0))
         self.hero_ac_badge = tk.Label(pill_row, text=f"🛡️ {_t('sheet_ac_badge')}: 10", bg=SURFACE_COLOR_ALT, fg=ACCENT_GOLD, font=FONT_SMALL, padx=6, pady=2, highlightbackground=BORDER_COLOR, highlightthickness=1)
-        self.hero_ac_badge.pack(side=tk.LEFT, padx=(0, 4))
+        self.hero_ac_badge.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 3))
         self.hero_speed_badge = tk.Label(pill_row, text=f"👟 {_t('sheet_speed_badge')}: 30ft", bg=SURFACE_COLOR_ALT, fg=ACCENT_BLUE, font=FONT_SMALL, padx=6, pady=2, highlightbackground=BORDER_COLOR, highlightthickness=1)
-        self.hero_speed_badge.pack(side=tk.LEFT, padx=2)
+        self.hero_speed_badge.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
         self.hero_init_badge = tk.Label(pill_row, text=f"⚡ {_t('sheet_init_badge')}: +0", bg=SURFACE_COLOR_ALT, fg=ACCENT_GREEN, font=FONT_SMALL, padx=6, pady=2, highlightbackground=BORDER_COLOR, highlightthickness=1)
-        self.hero_init_badge.pack(side=tk.LEFT, padx=2)
-        
-        self.hero_backpack_btn = tk.Button(
-            pill_row, text="🎒", font=FONT_SMALL, relief=tk.FLAT, bd=0, padx=6, pady=2,
-            bg=SURFACE_COLOR_ALT, fg=TEXT_COLOR, activebackground=BORDER_COLOR, command=self.quick_toggle_backpack
-        )
-        self.hero_backpack_btn.pack(side=tk.RIGHT)
-        ToolTip(self.hero_backpack_btn, lambda: _t("btn_drop_backpack") if not getattr(getattr(self, "active_character", None), "backpack_dropped", False) else _t("btn_pickup_backpack"))
+        self.hero_init_badge.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(3, 0))
 
-        self.hero_elevation_btn = tk.Button(
-            pill_row, text="📐 0ft", font=FONT_SMALL, relief=tk.FLAT, bd=0, padx=6, pady=2,
-            bg=SURFACE_COLOR_ALT, fg=TEXT_MUTED, activebackground=BORDER_COLOR, command=lambda: self.open_elevation_dialog(self.name)
+        # Pulsanti Rapidi Hero (Riga 2: Compagno, Torcia/Luce, Quota 3D, Zaino) - senza clipping a 1024x720
+        self.hero_quick_row = tk.Frame(hero_card, bg=SURFACE_COLOR)
+        self.hero_quick_row.pack(fill=tk.X, pady=(4, 0))
+
+        self.hero_companion_btn = tk.Button(
+            self.hero_quick_row, text="🐾", font=FONT_SMALL, relief=tk.FLAT, bd=0, padx=6, pady=2,
+            bg=SURFACE_COLOR_ALT, fg=TEXT_MUTED, activebackground=BORDER_COLOR, command=self.open_companion_panel
         )
-        self.hero_elevation_btn.pack(side=tk.RIGHT, padx=(0, 4))
-        ToolTip(self.hero_elevation_btn, lambda: "Quota 3D & Altitudine (PHB p. 183 - Click per modificare)")
+        self.hero_companion_btn.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 2))
+        ToolTip(self.hero_companion_btn, lambda: "Famiglio, Compagno Animale & Evocazioni (D&D 5e)")
 
         self.hero_light_btn = tk.Button(
-            pill_row, text="🕯️", font=FONT_SMALL, relief=tk.FLAT, bd=0, padx=6, pady=2,
+            self.hero_quick_row, text="🕯️", font=FONT_SMALL, relief=tk.FLAT, bd=0, padx=6, pady=2,
             bg=SURFACE_COLOR_ALT, fg=TEXT_MUTED, activebackground=BORDER_COLOR, command=self.quick_toggle_light
         )
-        self.hero_light_btn.pack(side=tk.RIGHT, padx=(0, 4))
+        self.hero_light_btn.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
         self.hero_light_btn.bind("<Button-3>", self.open_light_presets_menu)
         ToolTip(self.hero_light_btn, lambda: "Accendi/Spegni Torcia o Luce (Click destro per opzioni)")
 
-        self.hero_companion_btn = tk.Button(
-            pill_row, text="🐾", font=FONT_SMALL, relief=tk.FLAT, bd=0, padx=6, pady=2,
-            bg=SURFACE_COLOR_ALT, fg=TEXT_MUTED, activebackground=BORDER_COLOR, command=self.open_companion_panel
+        self.hero_elevation_btn = tk.Button(
+            self.hero_quick_row, text="📐 0ft", font=FONT_SMALL, relief=tk.FLAT, bd=0, padx=6, pady=2,
+            bg=SURFACE_COLOR_ALT, fg=TEXT_MUTED, activebackground=BORDER_COLOR, command=lambda: self.open_elevation_dialog(self.name)
         )
-        self.hero_companion_btn.pack(side=tk.RIGHT, padx=(0, 4))
-        ToolTip(self.hero_companion_btn, lambda: "Famiglio, Compagno Animale & Evocazioni (D&D 5e)")
+        self.hero_elevation_btn.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
+        ToolTip(self.hero_elevation_btn, lambda: "Quota 3D & Altitudine (PHB p. 183 - Click per modificare)")
+
+        self.hero_backpack_btn = tk.Button(
+            self.hero_quick_row, text="🎒", font=FONT_SMALL, relief=tk.FLAT, bd=0, padx=6, pady=2,
+            bg=SURFACE_COLOR_ALT, fg=TEXT_COLOR, activebackground=BORDER_COLOR, command=self.quick_toggle_backpack
+        )
+        self.hero_backpack_btn.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(2, 0))
+        ToolTip(self.hero_backpack_btn, lambda: _t("btn_drop_backpack") if not getattr(getattr(self, "active_character", None), "backpack_dropped", False) else _t("btn_pickup_backpack"))
 
         
         # --- ACTION ECONOMY TRACKER (D&D 5e) ---
@@ -893,28 +907,28 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
         econ_quick_actions_3.pack(fill=tk.X, pady=(2, 0))
 
         self.btn_grapple = tk.Button(
-            econ_quick_actions_3, text="🤼 Lotta", font=FONT_SMALL, relief=tk.FLAT, bd=0,
+            econ_quick_actions_3, text=_t("btn_grapple", default="🤼 Lotta"), font=FONT_SMALL, relief=tk.FLAT, bd=0,
             bg=SURFACE_COLOR_ALT, fg=TEXT_COLOR, activebackground=BORDER_COLOR, command=self.perform_grapple
         )
         self.btn_grapple.pack(side=tk.LEFT, padx=(0, 2), fill=tk.X, expand=True)
         self.btn_grapple._tooltip = ToolTip(self.btn_grapple, lambda: "Tenta di afferrare il bersaglio con una prova contrapposta di Forza (Atletica) [PHB p. 195]")
 
         self.btn_shove = tk.Button(
-            econ_quick_actions_3, text="💨 Spingi", font=FONT_SMALL, relief=tk.FLAT, bd=0,
+            econ_quick_actions_3, text=_t("btn_shove", default="💨 Spingi"), font=FONT_SMALL, relief=tk.FLAT, bd=0,
             bg=SURFACE_COLOR_ALT, fg=TEXT_COLOR, activebackground=BORDER_COLOR, command=self.perform_shove
         )
         self.btn_shove.pack(side=tk.LEFT, padx=(2, 2), fill=tk.X, expand=True)
         self.btn_shove._tooltip = ToolTip(self.btn_shove, lambda: "Spingi il bersaglio per atterrarlo Prono o farlo arretrare di 5 ft [PHB p. 195]")
 
         self.btn_ammo = tk.Button(
-            econ_quick_actions_3, text="🏹 Munizioni", font=FONT_SMALL, relief=tk.FLAT, bd=0,
+            econ_quick_actions_3, text=_t("btn_ammo", default="🏹 Munizioni"), font=FONT_SMALL, relief=tk.FLAT, bd=0,
             bg=SURFACE_COLOR_ALT, fg=TEXT_COLOR, activebackground=BORDER_COLOR, command=self.perform_ammo_recovery
         )
         self.btn_ammo.pack(side=tk.LEFT, padx=(2, 2), fill=tk.X, expand=True)
         self.btn_ammo._tooltip = ToolTip(self.btn_ammo, lambda: "Recupera il 50% delle munizioni impiegate in combattimento (PHB p. 146)")
 
         self.btn_ready = tk.Button(
-            econ_quick_actions_3, text="⏱️ Prepara", font=FONT_SMALL, relief=tk.FLAT, bd=0,
+            econ_quick_actions_3, text=_t("btn_ready", default="⏱️ Prepara"), font=FONT_SMALL, relief=tk.FLAT, bd=0,
             bg=SURFACE_COLOR_ALT, fg=TEXT_COLOR, activebackground=BORDER_COLOR, command=self.perform_ready_action
         )
         self.btn_ready.pack(side=tk.LEFT, padx=(2, 0), fill=tk.X, expand=True)
@@ -957,7 +971,7 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
         self.target_hud_frame.pack(fill=tk.X, pady=(4, 0))
 
         self.lbl_target_hud = tk.Label(
-            self.target_hud_frame, text="🎯 Bersaglio: Nessuno", font=FONT_SMALL,
+            self.target_hud_frame, text=_t("lbl_target_none", default="🎯 Bersaglio: Nessuno"), font=FONT_SMALL,
             bg=SURFACE_COLOR_ALT, fg=TEXT_MUTED
         )
         self.lbl_target_hud.pack(side=tk.LEFT, padx=(6, 2), pady=3, fill=tk.X, expand=True)
@@ -1769,7 +1783,10 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
         """Dialogo per erogare un incantesimo a contatto tramite il famiglio (PHB p. 240)."""
         f_name = familiar_data.get("name")
         
-        targets = [p["name"] for p in getattr(self, "players_data", {}).values() if p["name"] != f_name]
+        targets = [
+            p["name"] for p in getattr(self, "players_data", {}).values()
+            if p.get("name") and p["name"] != f_name and self._is_visible_target_entity(p["name"], p)
+        ]
         if not targets:
             self.show_toast("Nessun bersaglio valido sulla mappa.", title="Attenzione", toast_type="warning")
             return
@@ -2225,9 +2242,9 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
         _cfg_tactical_btn("btn_ready", ready_enabled, ready_tip)
         if hasattr(self, "btn_ready") and self.btn_ready:
             if has_readied:
-                self.btn_ready.config(text="⚡ Innesca", fg=ACCENT_GOLD if not self.reaction_spent else "#666666")
+                self.btn_ready.config(text=_t("btn_ready_trigger", default="⚡ Innesca"), fg=ACCENT_GOLD if not self.reaction_spent else "#666666")
             else:
-                self.btn_ready.config(text="⏱️ Prepara")
+                self.btn_ready.config(text=_t("btn_ready", default="⏱️ Prepara"))
 
         from common.i18n import is_condition_active
         p_conds = []
@@ -2775,6 +2792,8 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
             self.show_toast("Hai già speso la tua Azione Standard in questo turno!", title="⚠️ Azione Esaurita", toast_type="warning")
             return
         self.help_targeting_mode = True
+        if getattr(self, "stats_overlay_visible", False):
+            self.hide_stats_overlay(save=True)
         self.show_toast("Clicca sulla mappa il token del bersaglio da distrarre per Aiutare un alleato.", title="🤝 Aiuto", toast_type="info")
 
     def perform_ready_action(self):
@@ -3357,10 +3376,13 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
             self.show_toast("L'area d'effetto è stata piazzata sulla mappa.", title="💥 AoE Piazzata", toast_type="success")
         elif getattr(self, "attack_targeting_mode", False):
             target_name = None
-            for p in self.players_data.values():
-                pos = p.get('position', [0,0])
+            for p_k, p in self.players_data.items():
+                nm = p.get('name', p_k) if isinstance(p, dict) else p_k
+                if not self._is_visible_target_entity(nm, p):
+                    continue
+                pos = p.get('position', [0,0]) if isinstance(p, dict) else [0,0]
                 if pos == [clicked_hex.q, clicked_hex.r]:
-                    target_name = p['name']
+                    target_name = nm
                     break
             if target_name:
                 self.attack_targeting_mode = False
@@ -3380,10 +3402,13 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
                 self.show_toast("Non c'è nessuno in questo esagono.", title="Nessun Bersaglio", toast_type="warning")
         elif getattr(self, "help_targeting_mode", False):
             target_name = None
-            for p in self.players_data.values():
-                pos = p.get('position', [0, 0])
+            for p_k, p in self.players_data.items():
+                nm = p.get('name', p_k) if isinstance(p, dict) else p_k
+                if not self._is_visible_target_entity(nm, p):
+                    continue
+                pos = p.get('position', [0, 0]) if isinstance(p, dict) else [0, 0]
                 if pos == [clicked_hex.q, clicked_hex.r]:
-                    target_name = p['name']
+                    target_name = nm
                     break
             if target_name:
                 self.help_targeting_mode = False
@@ -3396,10 +3421,13 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
                 self.show_toast("Non c'è nessuno in questo esagono.", title="Nessun Bersaglio", toast_type="warning")
         elif getattr(self, "targeting_mode", False):
             target_name = None
-            for p in self.players_data.values():
-                pos = p.get('position', [0,0])
+            for p_k, p in self.players_data.items():
+                nm = p.get('name', p_k) if isinstance(p, dict) else p_k
+                if not self._is_visible_target_entity(nm, p):
+                    continue
+                pos = p.get('position', [0,0]) if isinstance(p, dict) else [0,0]
                 if pos == [clicked_hex.q, clicked_hex.r]:
-                    target_name = p['name']
+                    target_name = nm
                     break
             if target_name:
                 self.targeting_mode = False
@@ -3407,11 +3435,20 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
             else:
                 self.show_toast("Non c'è nessuno in questo esagono.", title="Nessun Bersaglio", toast_type="warning")
         else:
-            doors = getattr(self, "local_map_data", {}).get("doors", []) if getattr(self, "local_map_data", None) else []
+            from common.hex_utils import Hex, grid_distance
+            lmap = getattr(self, "local_map_data", None) or {}
+            g_type = lmap.get("grid_type", "hex") if isinstance(lmap, dict) else "hex"
+            me_pdata = self.players_data.get(self.name) if isinstance(getattr(self, "players_data", None), dict) else None
+            me_pos = me_pdata.get("position") if isinstance(me_pdata, dict) else None
+            hex_dist = 0
+            if isinstance(me_pos, (list, tuple)) and len(me_pos) >= 2:
+                hex_dist = int(round(grid_distance(Hex(int(me_pos[0]), int(me_pos[1])), clicked_hex, grid_type=g_type)))
+
+            doors = lmap.get("doors", []) if isinstance(lmap, dict) else []
             door_found = next((d for d in doors if d.get("q") == clicked_hex.q and d.get("r") == clicked_hex.r), None)
             if door_found:
                 door_st = door_found.get("state", "closed")
-                if door_st in ("secret", "open"):
+                if door_st in ("secret", "open") or hex_dist > 1:
                     self.request_move(clicked_hex)
                     return
                 elif door_st == "locked":
@@ -3422,12 +3459,15 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
                     self.network.send(make_toggle_door_request(clicked_hex.q, clicked_hex.r))
                     return
 
-            loots = getattr(self, "local_map_data", {}).get("loots", []) if getattr(self, "local_map_data", None) else []
+            loots = lmap.get("loots", []) if isinstance(lmap, dict) else []
             loot_found = None
             for l in loots:
                 if l["q"] == clicked_hex.q and l["r"] == clicked_hex.r:
                     loot_found = l
                     break
+            if loot_found and hex_dist > 1:
+                self.request_move(clicked_hex)
+                return
             if loot_found:
                 desc_parts = []
                 contents = loot_found.get("contents") if isinstance(loot_found.get("contents"), dict) else None
@@ -3477,17 +3517,19 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
             "damage_type": damage_type
         }
         self.attack_params.update(kwargs)
+        if getattr(self, "stats_overlay_visible", False):
+            self.hide_stats_overlay(save=True)
         self.show_toast(f"Seleziona un bersaglio sulla mappa per attaccare con {weapon_name} ({damage_type})!", title="Modalità Bersaglio", toast_type="info")
 
     def on_target_changed(self, target_name):
         if not hasattr(self, 'lbl_target_hud'):
             return
         if not target_name:
-            self.lbl_target_hud.config(text="🎯 Bersaglio: Nessuno", fg=TEXT_MUTED)
+            self.lbl_target_hud.config(text=_t("lbl_target_none", default="🎯 Bersaglio: Nessuno"), fg=TEXT_MUTED)
             if hasattr(self, 'target_hud_frame'):
                 self.target_hud_frame.config(highlightbackground=BORDER_COLOR)
         else:
-            self.lbl_target_hud.config(text=f"🎯 Bersaglio: {target_name}", fg=ACCENT_GOLD)
+            self.lbl_target_hud.config(text=_t("lbl_target_fmt", target=target_name, default=f"🎯 Bersaglio: {target_name}"), fg=ACCENT_GOLD)
             if hasattr(self, 'target_hud_frame'):
                 self.target_hud_frame.config(highlightbackground=BORDER_GOLD)
 
@@ -4173,6 +4215,8 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
                     "type": type_var.get(), "size": sz, "color": color_var.get(), "origin": p_pos
                 }
                 self.map_canvas._draw_aoe_preview()
+            if getattr(self, "stats_overlay_visible", False):
+                self.hide_stats_overlay(save=True)
             self.show_toast(_t("aoe_click_map_prompt", default="Clicca sulla mappa per confermare il bersaglio / centro dell'area d'effetto."), title="💥 AoE", toast_type="info")
             win.destroy()
             
@@ -4861,6 +4905,8 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
 
     def open_action_dialog(self):
         self.targeting_mode = True
+        if getattr(self, "stats_overlay_visible", False):
+            self.hide_stats_overlay(save=True)
         self.show_toast("Clicca sul token del bersaglio direttamente sulla mappa.", title="Seleziona Bersaglio", toast_type="info")
         
     def show_action_dialog_for_target(self, target_name):
@@ -5047,7 +5093,9 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
         if hasattr(self, "log_to_chat"):
             self.log_to_chat(f"[ERRORE SERVER]: {err_text}", "Globale", "Sistema", "#EF4444")
         low = err_text.lower()
-        is_auth_err = any(k in low for k in ("password", "pin", "autenticazione", "non autorizzat", "sessione scaduta"))
+        is_auth_err = any(
+            k in low for k in ("password", "autenticazione", "non autorizzat", "sessione scaduta")
+        ) or bool(re.search(r"\bpin\b", low))
         if is_auth_err:
             self.session_password = ""
             messagebox.showerror("Errore dal Server", err_text)
@@ -5433,6 +5481,9 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
         self.open_stats_dialog()
 
     def _on_key_escape(self, event):
+        if any(getattr(self, a, False) for a in ("aoe_mode", "attack_targeting_mode", "help_targeting_mode", "targeting_mode")):
+            self._deactivate_all_map_tools(except_tool=None)
+            return "break"
         if getattr(self, "stats_overlay_visible", False):
             if getattr(self, "stats_sheet_frame", None) and getattr(self.stats_sheet_frame, "winfo_exists", lambda: False)():
                 self.stats_sheet_frame.request_close()
@@ -5570,8 +5621,27 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
                 self.network.send(make_update_full_sheet_request(self.active_character.to_dict()))
             self.log_to_chat(f"Hai inviato l'oggetto '{item.get('name')}' a {target_name}.", "Globale", sender="Sistema", color="#00B0F4")
 
+    def _is_visible_target_entity(self, name, p_dict):
+        if not isinstance(p_dict, dict):
+            return True
+        if p_dict.get("layer", "token") == "gm" or p_dict.get("is_hidden", False) or p_dict.get("in_pocket_dimension", False):
+            return False
+        mc = getattr(self, "map_canvas", None)
+        lmap = getattr(self, "local_map_data", None) or {}
+        fow_on = bool(getattr(mc, "fow_enabled", False) or (isinstance(lmap, dict) and lmap.get("fow_enabled", False)))
+        if fow_on and name != getattr(self, "name", None) and not p_dict.get("is_party_member", False) and not p_dict.get("is_companion", False):
+            vis = getattr(mc, "visible_hexes", None)
+            if vis:
+                pos = p_dict.get("position", [0, 0]) or [0, 0]
+                if (pos[0], pos[1]) not in vis and not any(getattr(h, "q", None) == pos[0] and getattr(h, "r", None) == pos[1] for h in vis if not isinstance(h, tuple)):
+                    return False
+        return True
+
     def get_player_names(self):
-        return [p for p in self.players_data.keys() if p != self.name]
+        return [
+            p for p, pd in self.players_data.items()
+            if p != self.name and self._is_visible_target_entity(p, pd)
+        ]
 
     def on_character_saved(self, char):
         self.active_character = char

@@ -812,11 +812,11 @@ class ClientNetworkHandlersMixin:
                 self._pending_play = None
 
     def handle_prompt_long_rest_vote(self, data):
-        initiator = data.get("initiator", "Qualcuno")
-        if messagebox.askyesno("Voto Riposo Lungo", f"{initiator} propone un Riposo Lungo. Questo resettera' slot, salute e dadi vita.\n\nSei d'accordo?"):
-            self.network.send({"type": "LONG_REST_VOTE", "data": {"vote": True}})
-        else:
-            self.network.send({"type": "LONG_REST_VOTE", "data": {"vote": False}})
+        if hasattr(self, "_enqueue_combat_prompt"):
+            self._enqueue_combat_prompt("long_rest_vote", data or {})
+            return
+        from client.reaction_prompts_mixin import ClientReactionPromptsMixin
+        ClientReactionPromptsMixin._show_long_rest_vote_prompt(self, data or {})
 
     def handle_do_long_rest(self, data):
         if self.active_character:
@@ -963,33 +963,11 @@ h1 {{ color: #F59E0B; border-bottom: 2px solid #D97706; padding-bottom: 8px; }}
         self.redraw_map_and_players()
 
     def handle_request_initiative(self, data):
-        win = tk.Toplevel(self.master)
-        win.transient(self.master)
-        win.grab_set()
-        win.title("Iniziativa")
-        win.minsize(300, 200)
-        from common.theme import apply_modern_window_style
-        apply_modern_window_style(win)
-        
-        ttk.Label(win, text="Combattimento Iniziato!", font=("Georgia", 14, "bold"), foreground="#D4AF37").pack(pady=10)
-        ttk.Label(win, text="Tira l'Iniziativa:").pack(pady=5)
-        
-        if self.active_character and hasattr(self.active_character, "get_initiative_bonus"):
-            mod = self.active_character.get_initiative_bonus()
-        else:
-            mod = getattr(self.active_character, 'initiative', 0) if self.active_character else 0
-        ttk.Label(win, text=f"Il tuo modificatore è: {mod:+d}").pack(pady=5)
-        
-        def roll():
-            import random
-            from common.protocol import make_submit_initiative
-            roll_val = random.randint(1, 20)
-            total = roll_val + mod
-            self.network.send(make_submit_initiative(total))
-            self.log_to_chat(f"Hai tirato iniziativa: {roll_val} + {mod} = {total}", "Globale", "orange")
-            win.destroy()
-            
-        ttk.Button(win, text="Tira 1d20 + Iniziativa", command=roll, style='Primary.TButton').pack(pady=15)
+        if hasattr(self, "_enqueue_combat_prompt"):
+            self._enqueue_combat_prompt("initiative", data or {})
+            return
+        from client.reaction_prompts_mixin import ClientReactionPromptsMixin
+        ClientReactionPromptsMixin._show_initiative_prompt(self, data or {})
 
     def handle_update_inspiration(self, data):
         has_insp = data.get("has_inspiration", True)
