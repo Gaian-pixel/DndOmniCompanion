@@ -52,12 +52,14 @@ class ToolTip:
             tw.update_idletasks()
             tw_w = tw.winfo_reqwidth()
             tw_h = tw.winfo_reqheight()
-            sw = tw.winfo_screenwidth()
-            sh = tw.winfo_screenheight()
-            if x + tw_w + 12 > sw:
-                x = max(8, sw - tw_w - 12)
-            if y + tw_h + 12 > sh:
-                y = max(8, self.widget.winfo_rooty() - tw_h - 6)
+            vx = tw.winfo_vrootx()
+            vy = tw.winfo_vrooty()
+            vw = max(tw.winfo_screenwidth(), tw.winfo_vrootwidth())
+            vh = max(tw.winfo_screenheight(), tw.winfo_vrootheight())
+            if x + tw_w + 12 > vx + vw:
+                x = max(vx + 8, vx + vw - tw_w - 12)
+            if y + tw_h + 12 > vy + vh:
+                y = max(vy + 8, self.widget.winfo_rooty() - tw_h - 6)
             tw.wm_geometry(f"+{x}+{y}")
         except Exception:
             self.hide_tip()
@@ -96,7 +98,10 @@ class ToastNotification:
 
         self.win = tk.Toplevel(parent)
         self.win.overrideredirect(True)
-        self.win.attributes('-topmost', True)
+        try:
+            self.win.attributes('-topmost', True)
+        except Exception:
+            pass
 
         try:
             parent.update_idletasks()
@@ -106,8 +111,10 @@ class ToastNotification:
         except Exception:
             pw, px, py = 1000, 100, 100
 
+        toast_w = min(330, max(220, pw - 20))
+        self._toast_width = toast_w
         offset_y = 60 + len(ToastNotification._active_toasts) * 75
-        self.win.geometry(f"330x68+{px + max(10, pw - 350)}+{py + offset_y}")
+        self.win.geometry(f"{toast_w}x68+{px + max(10, pw - toast_w - 20)}+{py + offset_y}")
 
         frame = tk.Frame(self.win, bg=style["bg"], highlightbackground=style["accent"], highlightthickness=2, padx=10, pady=6)
         frame.pack(fill=tk.BOTH, expand=True)
@@ -123,14 +130,16 @@ class ToastNotification:
         btn_close.pack(side=tk.RIGHT)
         btn_close.bind("<Button-1>", lambda e: self.destroy())
 
-        lbl_msg = tk.Label(frame, text=message, font=("Arial", 9), fg=style["fg"], bg=style["bg"], wraplength=300, justify=tk.LEFT)
+        lbl_msg = tk.Label(frame, text=message, font=("Arial", 9), fg=style["fg"], bg=style["bg"], wraplength=max(180, toast_w - 30), justify=tk.LEFT)
         lbl_msg.pack(anchor="w", pady=(2, 0))
+        for _w in (frame, header_frame, lbl_title, lbl_msg):
+            _w.bind("<Button-1>", lambda e: self.destroy(), add="+")
 
         self.win.update_idletasks()
         toast_h = max(68, min(140, frame.winfo_reqheight() + 4))
         self._toast_height = toast_h
         self._parent = parent
-        self.win.geometry(f"330x{toast_h}+{px + max(10, pw - 350)}+{py + offset_y}")
+        self.win.geometry(f"{toast_w}x{toast_h}+{px + max(10, pw - toast_w - 20)}+{py + offset_y}")
 
         ToastNotification._active_toasts.append(self)
         ToastNotification._reflow_active_toasts()
@@ -164,8 +173,9 @@ class ToastNotification:
                 pw = parent.winfo_width() if parent else 1000
                 px = parent.winfo_rootx() if parent else 100
                 py = parent.winfo_rooty() if parent else 100
+                tw = max(220, int(getattr(t, "_toast_width", 330) or 330))
                 th = max(68, getattr(t, "_toast_height", 68))
-                t.win.geometry(f"330x{th}+{px + max(10, pw - 350)}+{py + y_cursor}")
+                t.win.geometry(f"{tw}x{th}+{px + max(10, pw - tw - 20)}+{py + y_cursor}")
                 y_cursor += th + 8
             except Exception:
                 pass
@@ -276,6 +286,11 @@ class CommandPaletteDialog(tk.Toplevel):
         self.bind("<Up>", self._on_arrow_up)
         self.bind("<Down>", self._on_arrow_down)
         self.bind("<Return>", self._on_enter)
+        self.bind("<KP_Enter>", self._on_enter)
+        self.search_entry.bind("<Up>", self._on_arrow_up)
+        self.search_entry.bind("<Down>", self._on_arrow_down)
+        self.results_listbox.bind("<Up>", self._on_arrow_up)
+        self.results_listbox.bind("<Down>", self._on_arrow_down)
 
         self._focus_job = self.after(50, lambda: self.search_entry.focus_set() if self.winfo_exists() else None)
         def _on_palette_destroyed(e=None):
@@ -319,7 +334,7 @@ class CommandPaletteDialog(tk.Toplevel):
 
         self._filter_buttons = {}
         filters = [
-            ("ALL", "Tutti"),
+            ("ALL", _t("cmd_filter_all", default="Tutti")),
             ("ROLL", _t("cmd_type_roll", default="🎲 Dadi")),
             ("TOKEN", _t("cmd_type_token", default="📍 Token")),
             ("RULE", _t("cmd_type_rule", default="📖 Regole")),
@@ -445,8 +460,10 @@ class CommandPaletteDialog(tk.Toplevel):
         if self.map_canvas and hasattr(self.map_canvas, "players_data"):
             p_data = self.map_canvas.players_data
             cur_map = getattr(self.map_canvas, "map_data", {}) or {}
-            fow_enabled = bool(cur_map.get("fow_enabled", False))
+            fow_enabled = bool(getattr(self.map_canvas, "fow_enabled", False) or cur_map.get("fow_enabled", False))
+            visible_now = getattr(self.map_canvas, "visible_hexes", set()) or set()
             rev_set = {(h[0], h[1]) for h in cur_map.get("fow_revealed", []) if isinstance(h, (list, tuple)) and len(h) >= 2}
+            effective_vis = visible_now if visible_now else rev_set
             my_name = getattr(self.map_canvas, "player_name", None)
 
             is_dm_view = bool(getattr(self, "is_dm", False) or getattr(self.map_canvas, "is_dm", False))
@@ -455,9 +472,11 @@ class CommandPaletteDialog(tk.Toplevel):
                     if data.get("layer", "token") == "gm" or data.get("is_hidden", False) or data.get("in_pocket_dimension"):
                         continue
                     if fow_enabled and name != my_name and not data.get("is_party_member", False) and not data.get("is_companion", False):
-                        pos_t = data.get("position", [0, 0])
-                        if (pos_t[0], pos_t[1]) not in rev_set:
-                            continue
+                        pos_t = data.get("position", [0, 0]) or [0, 0]
+                        if (pos_t[0], pos_t[1]) not in effective_vis:
+                            # Fallback helper if visible_hexes uses Hex instances
+                            if not any(getattr(h, "q", None) == pos_t[0] and getattr(h, "r", None) == pos_t[1] for h in effective_vis if not isinstance(h, tuple)):
+                                continue
 
                 conds = data.get("conditions", []) if isinstance(data, dict) else []
                 pos = data.get("position", [0, 0]) if isinstance(data, dict) else (data or [0, 0])
@@ -494,24 +513,25 @@ class CommandPaletteDialog(tk.Toplevel):
 
         # 3. AZIONI RAPIDE DELLA UI
         actions = [
-            ("toggle_fullscreen", "⛶ Schermo Intero (F11)", "Attiva o disattiva la visualizzazione a schermo intero."),
-            ("toggle_pan", "✋ Naviga Mappa / Pan (Tasto H, P o Spazio)", "Alterna la modalità navigazione mappa per trascinare con tasto sinistro senza rotella."),
-            ("center_map", "👆 Centra Vista Mappa", "Centra il canvas all'origine o sui token del tavolo."),
-            ("toggle_ruler", "📏 Attiva / Disattiva Righello", "Alterna la modalità misuratore di distanza in piedi (ft)."),
-            ("zoom_in", "➕ Ingrandisci Mappa (Zoom +)", "Aumenta il livello di ingrandimento del canvas."),
-            ("zoom_out", "➖ Riduci Mappa (Zoom -)", "Diminuisce il livello di ingrandimento del canvas."),
-            ("open_aoe", "💥 Sagoma Area d'Effetto (AoE)", "Configura e posiziona cerchi, coni, cubi o linee."),
-            ("open_manuals", "📖 Apri Compendio & Manuali", "Esplora i manuali ufficiali 5e e note homebrew."),
-            ("open_sheet", "📜 Apri Scheda Personaggio", "Visualizza la scheda interattiva del tuo eroe."),
-            ("roll_d20", "🎲 Tira 1d20 Istantaneo", "Esegue immediatamente un d20 rapido."),
+            ("toggle_fullscreen", _t("cmd_act_fullscreen_title"), _t("cmd_act_fullscreen_desc")),
+            ("toggle_pan", _t("cmd_act_pan_title"), _t("cmd_act_pan_desc")),
+            ("center_map", _t("cmd_act_center_title"), _t("cmd_act_center_desc")),
+            ("toggle_ruler", _t("cmd_act_ruler_title"), _t("cmd_act_ruler_desc")),
+            ("zoom_in", _t("cmd_act_zoom_in_title"), _t("cmd_act_zoom_in_desc")),
+            ("zoom_out", _t("cmd_act_zoom_out_title"), _t("cmd_act_zoom_out_desc")),
+            ("open_aoe", _t("cmd_act_aoe_title"), _t("cmd_act_aoe_desc")),
+            ("open_manuals", _t("cmd_act_manuals_title"), _t("cmd_act_manuals_desc")),
+            ("open_sheet", _t("cmd_act_sheet_title"), _t("cmd_act_sheet_desc")),
+            ("roll_d20", _t("cmd_act_roll_d20_title"), _t("cmd_act_roll_d20_desc")),
         ]
+        action_badge = _t("cmd_type_action", default="⚡ Azione Rapida")
         for act_id, act_title, act_desc in actions:
             if (not q) or (q in act_title.lower()) or (q in act_desc.lower()) or (q in act_id):
                 results.append({
                     "type": "ACTION",
                     "icon": "⚡",
                     "title": act_title,
-                    "badge": "Azione Rapida",
+                    "badge": action_badge,
                     "summary": act_desc,
                     "payload": act_id
                 })
@@ -541,7 +561,7 @@ class CommandPaletteDialog(tk.Toplevel):
         self.results_listbox.delete(0, tk.END)
 
         if not results:
-            self.results_listbox.insert(tk.END, "  Nessun risultato trovato")
+            self.results_listbox.insert(tk.END, f"  {_t('cmd_no_results', default='Nessun risultato trovato')}")
             self._update_preview(None)
             return
 
@@ -672,3 +692,4 @@ class CommandPaletteDialog(tk.Toplevel):
                 show_rule_detail_popup(self.master, rule_dict)
             if self.on_action:
                 self.on_action("rule", rule_dict)
+            self.destroy()

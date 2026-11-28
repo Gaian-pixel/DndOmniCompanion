@@ -144,15 +144,24 @@ class HexMapCanvas(tk.Canvas):
         self._last_b64 = None
         self._last_zoom = None
         self.dragging_token_name = None
+        self._drag_start_hex = None
+        self._token_press_pos = None
+        self._token_drag_moved = False
         self._drag_blocked_reason = None
         self._drag_blocked_shown = False
         self._drag_paint_active = False
         self._last_drag_paint_hex = None
         self.on_token_drop_callback = None
+        self.on_tokens_group_drop_callback = None
         self.can_move_token_callback = None
         self.on_token_select_callback = None
+        self.on_token_double_click_callback = None
         self.is_hex_click_priority_callback = None
         self.interaction_override_mode = False
+        self.aoe_preview_params = None
+        self._last_aoe_preview_hex = None
+        self._suppress_rclick_menu = False
+        self._hover_interactive_cursor = False
         
         self.on_hex_click_callback = None
         self.on_hex_drag_callback = None
@@ -222,17 +231,17 @@ class HexMapCanvas(tk.Canvas):
         self.bind("<Button-1>", self._on_canvas_click)
         self.bind("<B1-Motion>", self._on_canvas_drag)
         self.bind("<ButtonRelease-1>", self._on_canvas_release)
-        self.bind("<Shift-Button-1>", self._on_ping_click)
+        self.bind("<Double-Button-1>", self._on_token_double_click)
         self.bind("<Button-3>", self._on_ruler_start)
         self.bind("<B3-Motion>", self._on_ruler_drag)
         self.bind("<ButtonRelease-3>", self._on_ruler_end)
         self.bind("<Shift-Button-3>", self._on_wall_toggle)
         self.bind("<Alt-Button-3>", self._on_half_cover_toggle)
         self.bind("<Control-Button-3>", self._on_three_quarters_cover_toggle)
+        self.bind("<Shift-ButtonRelease-3>", self._on_modifier_rclick_release)
+        self.bind("<Alt-ButtonRelease-3>", self._on_modifier_rclick_release)
+        self.bind("<Control-ButtonRelease-3>", self._on_modifier_rclick_release)
 
-        self.bind("<Control-Button-1>", self._on_draw_start)
-        self.bind("<Control-B1-Motion>", self._on_draw_move)
-        self.bind("<Control-ButtonRelease-1>", self._on_draw_end)
         self.bind("<Motion>", self._on_mouse_motion)
         self.bind("<Leave>", lambda e: self._update_hover_tooltip(e, None))
         self.bind("<Configure>", self._on_configure)
@@ -569,11 +578,19 @@ class HexMapCanvas(tk.Canvas):
             self.ruler_mode = False
             self.clear_ruler()
             changed = True
+        elif getattr(self, "_ruler_pinned_start", None) or getattr(self, "_ruler_pinned_end", None):
+            self.clear_ruler()
+            changed = True
         if getattr(self, "pen_mode", False):
             self.pen_mode = False
             if hasattr(self, "_current_drawing"):
                 del self._current_drawing
             self.delete("temp_draw")
+            changed = True
+        if getattr(self, "aoe_preview_params", None) is not None:
+            self.aoe_preview_params = None
+            self._last_aoe_preview_hex = None
+            self.delete("aoe_preview")
             changed = True
         if changed:
             try:
@@ -582,7 +599,8 @@ class HexMapCanvas(tk.Canvas):
                 pass
             self._notify_tool_mode_changed("escape")
             self.redraw()
-        return "break"
+            return "break"
+        return None
 
     def _on_key_pan(self, dx: float, dy: float, event=None):
         if not self._can_handle_key():
@@ -668,12 +686,7 @@ class HexMapCanvas(tk.Canvas):
                         self.toggle_ruler_mode()
                     return
 
-        # 3. Controlla click su Pillola Clima & Notte (In alto a destra)
-        if getattr(self, '_weather_badge_bbox', None):
-            wbx1, wby1, wbx2, wby2 = self._weather_badge_bbox
-            if wbx1 <= event.x <= wbx2 and wby1 <= event.y <= wby2:
-                return
-
+        # 3. Pillola Clima & Notte (pass-through ai click sottostanti)
         # 4. Navigazione Mappa (Pan Mode o Spazio tenuto premuto)
         if getattr(self, "pan_mode", False) or getattr(self, "_space_held", False):
             self._pan_start(event)
@@ -921,7 +934,14 @@ class HexMapCanvas(tk.Canvas):
 
             if can_drag:
                 self.dragging_token_name = clicked_token
-                self._drag_start_hex = clicked_hex
+                pdata = self.players_data.get(clicked_token) if isinstance(getattr(self, "players_data", None), dict) else None
+                tpos = pdata.get("position") if isinstance(pdata, dict) else (pdata if isinstance(pdata, (list, tuple)) else None)
+                if isinstance(tpos, (list, tuple)) and len(tpos) >= 2:
+                    self._drag_start_hex = Hex(int(tpos[0]), int(tpos[1]))
+                else:
+                    self._drag_start_hex = clicked_hex
+                self._token_press_pos = (event.x, event.y)
+                self._token_drag_moved = False
             else:
                 self._drag_blocked_reason = deny_reason or f"Non puoi muovere il token '{clicked_token}'."
 
@@ -987,6 +1007,11 @@ class HexMapCanvas(tk.Canvas):
                 show_toast(parent, self._drag_blocked_reason, title="🔒 Movimento Bloccato", toast_type="warning")
             return
         if getattr(self, 'dragging_token_name', None) and getattr(self, '_drag_start_hex', None) and self.hex_layout:
+            press_pos = getattr(self, "_token_press_pos", None)
+            if press_pos is not None and not getattr(self, "_token_drag_moved", False):
+                if math.hypot(event.x - press_pos[0], event.y - press_pos[1]) < 6:
+                    return
+                self._token_drag_moved = True
             self.delete('ghost_token')
             self.delete('ghost_path')
             
@@ -1084,8 +1109,15 @@ class HexMapCanvas(tk.Canvas):
             if was_active:
                 self.select_tokens_in_rect(sx0, sy0, event.x, event.y, additive=bool(getattr(event, "state", 0) & 0x0004))
                 return
-            if shift_hex is not None and callable(getattr(self, "on_hex_click_callback", None)):
-                self.on_hex_click_callback(shift_hex)
+            if shift_hex is not None:
+                override = bool(
+                    getattr(self, "interaction_override_mode", False)
+                    or (callable(getattr(self, "is_hex_click_priority_callback", None)) and self.is_hex_click_priority_callback())
+                )
+                if not override and callable(getattr(self, "on_ping_callback", None)):
+                    self.on_ping_callback(shift_hex)
+                elif callable(getattr(self, "on_hex_click_callback", None)):
+                    self.on_hex_click_callback(shift_hex)
                 return
         if getattr(self, "_drag_paint_active", False):
             self._drag_paint_active = False
@@ -1106,7 +1138,14 @@ class HexMapCanvas(tk.Canvas):
         self.delete('ghost_token')
         self.delete('ghost_path')
         if getattr(self, 'dragging_token_name', None):
-            if self.hex_layout and (self.on_token_drop_callback or self.on_tokens_group_drop_callback):
+            press_pos = getattr(self, "_token_press_pos", None)
+            if press_pos is not None:
+                moved = bool(getattr(self, "_token_drag_moved", False)) or (
+                    math.hypot(event.x - press_pos[0], event.y - press_pos[1]) >= 6
+                )
+            else:
+                moved = True
+            if moved and self.hex_layout and (self.on_token_drop_callback or self.on_tokens_group_drop_callback):
                 world_x = (event.x - self.pan_offset_x) / self.zoom_level
                 world_y = (event.y - self.pan_offset_y) / self.zoom_level
                 drop_hex = self.hex_layout.pixel_to_hex((world_x, world_y))
@@ -1124,12 +1163,35 @@ class HexMapCanvas(tk.Canvas):
                     elif callable(self.on_token_drop_callback):
                         for t_nm, nq, nr in moves:
                             self.on_token_drop_callback(t_nm, nq, nr)
-                elif self.on_token_drop_callback:
+                elif self.on_token_drop_callback and (self._drag_start_hex is None or drop_hex != self._drag_start_hex or press_pos is None):
                     self.on_token_drop_callback(self.dragging_token_name, drop_hex.q, drop_hex.r)
             self.dragging_token_name = None
         self._drag_start_hex = None
+        self._token_press_pos = None
+        self._token_drag_moved = False
         self._drag_blocked_reason = None
         self._drag_blocked_shown = False
+
+    def _on_token_double_click(self, event):
+        if getattr(self, "pan_mode", False) or getattr(self, "ruler_mode", False) or getattr(self, "pen_mode", False):
+            return
+        if not getattr(self, "hex_layout", None):
+            return
+        world_x = (event.x - self.pan_offset_x) / self.zoom_level
+        world_y = (event.y - self.pan_offset_y) / self.zoom_level
+        clicked_hex = self.hex_layout.pixel_to_hex((world_x, world_y))
+        tok_name = self._find_token_at_screen_pos(event.x, event.y, fallback_hex=clicked_hex)
+        if tok_name and callable(getattr(self, "on_token_double_click_callback", None)):
+            self.dragging_token_name = None
+            self._drag_start_hex = None
+            self._token_press_pos = None
+            self._token_drag_moved = False
+            self._drag_blocked_reason = None
+            try:
+                self.on_token_double_click_callback(tok_name)
+            except Exception:
+                pass
+            return "break"
 
     def _on_ping_click(self, event):
         if not self.hex_layout or not self.on_ping_callback: return
@@ -1167,6 +1229,9 @@ class HexMapCanvas(tk.Canvas):
         if hovered_hex != getattr(self, "_last_coord_hud_hex", None):
             self._last_coord_hud_hex = hovered_hex
             self._update_coord_hud(hovered_hex)
+            if getattr(self, "aoe_preview_params", None):
+                self._draw_aoe_preview(hovered_hex)
+            self._update_interactive_hover_cursor(hovered_hex)
         
         token_name = self._find_token_at_screen_pos(event.x, event.y, fallback_hex=hovered_hex)
                     
@@ -1380,6 +1445,8 @@ class HexMapCanvas(tk.Canvas):
         was_dragged = bool(getattr(self, "_rclick_dragged", False))
         start_hex = getattr(self, "_rclick_start_hex", None)
         tok_name = getattr(self, "_rclick_token_name", None)
+        suppress_menu = bool(getattr(self, "_suppress_rclick_menu", False)) or bool(getattr(event, "state", 0) & (0x0001 | 0x0004 | 0x0008))
+        self._suppress_rclick_menu = False
         self._rclick_press_pos = None
         self._rclick_start_hex = None
         self._rclick_token_name = None
@@ -1398,7 +1465,7 @@ class HexMapCanvas(tk.Canvas):
         self._ruler_start_hex = None
         self._ruler_current_hex = None
 
-        if not was_dragged and not getattr(self, "ruler_mode", False) and callable(getattr(self, "on_hex_right_click_callback", None)):
+        if not suppress_menu and not was_dragged and not getattr(self, "ruler_mode", False) and callable(getattr(self, "on_hex_right_click_callback", None)):
             if start_hex is None and getattr(self, "hex_layout", None):
                 world_x = (event.x - self.pan_offset_x) / self.zoom_level
                 world_y = (event.y - self.pan_offset_y) / self.zoom_level
@@ -1407,19 +1474,32 @@ class HexMapCanvas(tk.Canvas):
             if start_hex is not None:
                 self.on_hex_right_click_callback(event, start_hex, tok_name)
 
+    def _on_modifier_rclick_release(self, event=None):
+        self._suppress_rclick_menu = False
+        return "break"
+
     def _on_wall_toggle(self, event):
-        if not self.hex_layout or not getattr(self, 'on_wall_toggle_callback', None): return
+        self._suppress_rclick_menu = True
+        if not self._effective_is_dm():
+            return "break"
+        if not self.hex_layout or not getattr(self, 'on_wall_toggle_callback', None):
+            return "break"
         world_x = (event.x - self.pan_offset_x) / self.zoom_level
         world_y = (event.y - self.pan_offset_y) / self.zoom_level
         clicked_hex = self.hex_layout.pixel_to_hex((world_x, world_y))
         self.on_wall_toggle_callback(clicked_hex.q, clicked_hex.r)
+        return "break"
 
     def _on_half_cover_toggle(self, event):
-        if not self.hex_layout or not getattr(self, 'on_cover_toggle_callback', None): return
+        self._suppress_rclick_menu = True
+        if not self._effective_is_dm():
+            return "break"
+        if not self.hex_layout or not getattr(self, 'on_cover_toggle_callback', None):
+            return "break"
         world_x = (event.x - self.pan_offset_x) / self.zoom_level
         world_y = (event.y - self.pan_offset_y) / self.zoom_level
         clicked_hex = self.hex_layout.pixel_to_hex((world_x, world_y))
-        if hasattr(self, 'map_data'):
+        if hasattr(self, 'map_data') and isinstance(self.map_data, dict):
             half_cover = self.map_data.setdefault("half_cover", [])
             pos = [clicked_hex.q, clicked_hex.r]
             if pos in half_cover:
@@ -1428,13 +1508,18 @@ class HexMapCanvas(tk.Canvas):
                 half_cover.append(pos)
             self.redraw()
         self.on_cover_toggle_callback(clicked_hex.q, clicked_hex.r, "half_cover")
+        return "break"
 
     def _on_three_quarters_cover_toggle(self, event):
-        if not self.hex_layout or not getattr(self, 'on_cover_toggle_callback', None): return
+        self._suppress_rclick_menu = True
+        if not self._effective_is_dm():
+            return "break"
+        if not self.hex_layout or not getattr(self, 'on_cover_toggle_callback', None):
+            return "break"
         world_x = (event.x - self.pan_offset_x) / self.zoom_level
         world_y = (event.y - self.pan_offset_y) / self.zoom_level
         clicked_hex = self.hex_layout.pixel_to_hex((world_x, world_y))
-        if hasattr(self, 'map_data'):
+        if hasattr(self, 'map_data') and isinstance(self.map_data, dict):
             tq_cover = self.map_data.setdefault("three_quarters_cover", [])
             pos = [clicked_hex.q, clicked_hex.r]
             if pos in tq_cover:
@@ -1443,6 +1528,7 @@ class HexMapCanvas(tk.Canvas):
                 tq_cover.append(pos)
             self.redraw()
         self.on_cover_toggle_callback(clicked_hex.q, clicked_hex.r, "three_quarters_cover")
+        return "break"
 
     def draw_ping(self, q, r, color="red"):
         if not self.hex_layout: return
@@ -1474,15 +1560,122 @@ class HexMapCanvas(tk.Canvas):
         """Centra la vista della mappa mantenendo lo zoom attuale."""
         cw = self.winfo_width()
         ch = self.winfo_height()
+        if cw <= 1:
+            try:
+                cw = max(cw, int(self.cget("width") or 600))
+            except Exception:
+                cw = 600
+        if ch <= 1:
+            try:
+                ch = max(ch, int(self.cget("height") or 400))
+            except Exception:
+                ch = 400
         if getattr(self, "map_background_original", None):
             w = self.map_background_original.width * self.zoom_level
             h = self.map_background_original.height * self.zoom_level
             self.pan_offset_x = (cw - w) / 2
             self.pan_offset_y = (ch - h) / 2
+        elif getattr(self, "hex_layout", None):
+            pts = []
+            map_d = getattr(self, "map_data", None)
+            if isinstance(map_d, dict):
+                for hx in map_d.get("hexes", []):
+                    if isinstance(hx, (list, tuple)) and len(hx) >= 2:
+                        pts.append(self.hex_layout.hex_to_pixel(Hex(int(hx[0]), int(hx[1]))))
+            if not pts and isinstance(getattr(self, "players_data", None), dict):
+                for pdata in self.players_data.values():
+                    pos = pdata.get("position") if isinstance(pdata, dict) else pdata
+                    if isinstance(pos, (list, tuple)) and len(pos) >= 2:
+                        pts.append(self.hex_layout.hex_to_pixel(Hex(int(pos[0]), int(pos[1]))))
+            if pts:
+                xs = [p[0] for p in pts]
+                ys = [p[1] for p in pts]
+                mid_x = (min(xs) + max(xs)) / 2.0
+                mid_y = (min(ys) + max(ys)) / 2.0
+                self.pan_offset_x = (cw / 2.0) - (mid_x * self.zoom_level)
+                self.pan_offset_y = (ch / 2.0) - (mid_y * self.zoom_level)
+            else:
+                self.pan_offset_x = cw / 2
+                self.pan_offset_y = ch / 2
         else:
             self.pan_offset_x = cw / 2
             self.pan_offset_y = ch / 2
         self.redraw()
+
+    def _update_interactive_hover_cursor(self, hovered_hex):
+        """Mostra cursore manina su porte, loot o pin interattivi senza sovrascrivere strumenti attivi."""
+        if getattr(self, "pan_mode", False) or getattr(self, "ruler_mode", False) or getattr(self, "pen_mode", False) or getattr(self, "_space_held", False) or getattr(self, "aoe_preview_params", None):
+            return
+        cur_cursor = ""
+        try:
+            cur_cursor = self.cget("cursor")
+        except Exception:
+            cur_cursor = ""
+        if cur_cursor in ("crosshair", "dotbox", "fleur", "tcross", "pencil") and not getattr(self, "_hover_interactive_cursor", False):
+            return
+        is_interactive = False
+        if hovered_hex is not None and isinstance(getattr(self, "map_data", None), dict):
+            is_dm = self._effective_is_dm()
+            fow_enabled = bool(getattr(self, "fow_enabled", False) or self.map_data.get("fow_enabled", False))
+            visible_now = getattr(self, "visible_hexes", set())
+            fow_rev = {(h[0], h[1]) for h in self.map_data.get("fow_revealed", []) if isinstance(h, (list, tuple)) and len(h) >= 2}
+            hq, hr = hovered_hex.q, hovered_hex.r
+            cell_visible = (not fow_enabled or is_dm or (hq, hr) in fow_rev or (hq, hr) in visible_now or hovered_hex in visible_now)
+            if cell_visible:
+                for d in self.map_data.get("doors", []):
+                    if not is_dm and d.get("state") == "secret":
+                        continue
+                    if d.get("q") == hq and d.get("r") == hr:
+                        is_interactive = True
+                        break
+                if not is_interactive:
+                    for l in self.map_data.get("loots", []):
+                        if l.get("q") == hq and l.get("r") == hr:
+                            is_interactive = True
+                            break
+                if not is_interactive and is_dm:
+                    for pin in self.map_data.get("room_pins", []):
+                        if pin.get("q") == hq and pin.get("r") == hr:
+                            is_interactive = True
+                            break
+        if is_interactive != getattr(self, "_hover_interactive_cursor", False):
+            self._hover_interactive_cursor = is_interactive
+            try:
+                self.config(cursor="hand2" if is_interactive else "")
+            except Exception:
+                pass
+
+    def _draw_aoe_preview(self, hover_hex=None):
+        """Disegna l'anteprima AoE prima del click di conferma."""
+        self.delete("aoe_preview")
+        params = getattr(self, "aoe_preview_params", None)
+        if not isinstance(params, dict) or not getattr(self, "hex_layout", None):
+            return
+        target_hex = hover_hex or getattr(self, "_last_hover_hex", None)
+        if target_hex is None:
+            return
+        self._last_aoe_preview_hex = target_hex
+        active_map_data = getattr(self, "map_data", None)
+        grid_type = active_map_data.get("grid_type", "hex") if isinstance(active_map_data, dict) else "hex"
+        aoe_type = params.get("type", "sfera")
+        aoe_size = max(1, int(params.get("size", 3) or 3))
+        color = params.get("color", "#EF4444") or "#EF4444"
+        origin_pos = params.get("origin")
+        if aoe_type in ("cono", "linea"):
+            origin_hex = Hex(int(origin_pos[0]), int(origin_pos[1])) if isinstance(origin_pos, (list, tuple)) and len(origin_pos) >= 2 else target_hex
+            if aoe_type == "cono":
+                aoe_hexes = get_cone_hexes(origin_hex, target_hex, aoe_size, grid_type=grid_type)
+            else:
+                aoe_hexes = get_line_hexes(origin_hex, target_hex, aoe_size, grid_type=grid_type)
+        elif aoe_type == "cubo":
+            aoe_hexes = get_cube_hexes(target_hex, aoe_size, grid_type=grid_type)
+        else:
+            aoe_hexes = get_sphere_hexes(target_hex, aoe_size, grid_type=grid_type)
+
+        for h in aoe_hexes:
+            corners = self.hex_layout.hex_corners(h)
+            sc = [(cx * self.zoom_level + self.pan_offset_x, cy * self.zoom_level + self.pan_offset_y) for cx, cy in corners]
+            self.create_polygon(sc, fill=color, outline="#FDE68A", width=1.8, dash=(4, 2), stipple="gray25", tags="aoe_preview")
 
     def center_on_hex(self, target_hex):
         """Centra la visuale su un esagono specifico."""
@@ -2362,8 +2555,8 @@ class HexMapCanvas(tk.Canvas):
             sx = cx * self.zoom_level + self.pan_offset_x
             sy = cy * self.zoom_level + self.pan_offset_y
             if scr_x1 <= sx <= scr_x2 and scr_y1 <= sy <= scr_y2:
-                self.create_rectangle(sx-10, sy-10, sx+10, sy+10, fill="gold", outline="brown")
-                self.create_text(sx, sy, text="Loot", font=("", max(8, int(10*self.zoom_level))))
+                self.create_rectangle(sx-10, sy-10, sx+10, sy+10, fill="gold", outline="brown", tags="loot_marker")
+                self.create_text(sx, sy, text="Loot", font=("", max(8, int(10*self.zoom_level))), tags="loot_marker")
 
         # Draw Lights
         lights_data = self.map_data.get("lights", [])
@@ -2757,13 +2950,20 @@ class HexMapCanvas(tk.Canvas):
                                 continue
                     order.append(name)
             if order:
-                card_w = 72
+                cw = max(self.winfo_width(), 320)
+                max_avail_w = max(200, cw - 240)
+                badge_w = 64
+                spacing = 4
                 card_h = 56
-                spacing = 6
-                badge_w = 70
+                card_w = min(72, max(48, int((max_avail_w - badge_w - 14) / max(1, len(order))) - spacing))
+                max_cards = max(1, int((max_avail_w - badge_w - 14) / (card_w + spacing)))
+                if len(order) > max_cards:
+                    cur_n = getattr(self, "turn_player_name", "")
+                    cur_idx = order.index(cur_n) if cur_n in order else 0
+                    start_i = max(0, min(cur_idx - max_cards // 2, len(order) - max_cards))
+                    order = order[start_i:start_i + max_cards]
                 total_w = len(order) * (card_w + spacing) - spacing + badge_w + 14
-                cw = self.winfo_width()
-                start_x = max(10, (cw - total_w) / 2)
+                start_x = max(10, min(max(10, cw - total_w - 230), (cw - total_w) / 2))
                 start_y = 10
                 
                 # Sfondo bar container arrotondato (dark translucent glassmorphism)
@@ -2912,6 +3112,10 @@ class HexMapCanvas(tk.Canvas):
         r_end = getattr(self, "_ruler_current_hex", None) or getattr(self, "_ruler_pinned_end", None)
         if r_start and r_end:
             self._draw_ruler_between(r_start, r_end)
+
+        # 6.5 Anteprima live AoE (se attiva)
+        if getattr(self, "aoe_preview_params", None):
+            self._draw_aoe_preview()
 
         # 7. Mantieni i dadi 3D e il banner sopra la mappa
         if self.find_withtag("dice_3d"):
@@ -3259,9 +3463,9 @@ class HexMapCanvas(tk.Canvas):
             bx2 = w - 16
             bx1 = bx2 - badge_w
             by1 = 52
-            # Se il nastro di iniziativa è visibile al centro-alto, abbassa la pillola per non sovrapporsi
+            # Se il nastro di iniziativa è visibile in alto, sposta la pillola sotto senza sovrapporsi
             if getattr(self, "combat_active", False) and getattr(self, "combat_order", None):
-                by1 = 76
+                by1 = 80
             by2 = by1 + 26
             
             self._weather_badge_bbox = (bx1, by1, bx2, by2)

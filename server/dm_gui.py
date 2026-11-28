@@ -757,6 +757,7 @@ class DM_GUI(DMCampaignSessionMixin):
         self.map_canvas.set_on_hex_right_click_callback(self.on_hex_right_clicked)
         self.map_canvas.is_hex_click_priority_callback = self._is_dm_hex_click_priority
         self.map_canvas.on_token_select_callback = self.on_map_token_selected
+        self.map_canvas.on_token_double_click_callback = self._on_dm_token_double_click
         self.map_canvas.on_hex_drag_callback = self._on_hex_drag_paint
         self.map_canvas.on_hex_drag_end_callback = self._on_hex_drag_paint_end
         self.map_canvas.on_tool_mode_changed_callback = self._on_canvas_tool_mode_changed
@@ -1138,11 +1139,23 @@ class DM_GUI(DMCampaignSessionMixin):
         self.master.bind("<p>", self._on_shortcut_pan_key)
         self.master.bind("<P>", self._on_shortcut_pan_key)
 
+    def _on_dm_token_double_click(self, token_name):
+        self.on_map_token_selected(token_name)
+        self.view_player_sheet()
+
     def open_command_palette(self, event=None):
+        existing = getattr(self, "_command_palette_win", None)
+        try:
+            if existing is not None and existing.winfo_exists():
+                existing.destroy()
+                self._command_palette_win = None
+                return "break"
+        except Exception:
+            self._command_palette_win = None
         try:
             from components.ui_components import CommandPaletteDialog
             p_names = [p.name for p in self.server.game_state.get_all_players()]
-            CommandPaletteDialog(
+            self._command_palette_win = CommandPaletteDialog(
                 self.master,
                 map_canvas=self.map_canvas,
                 on_action=self._handle_command_palette_action,
@@ -1151,6 +1164,7 @@ class DM_GUI(DMCampaignSessionMixin):
             )
         except Exception as e:
             print("Error opening CommandPaletteDialog in DM_GUI:", e)
+        return "break"
 
     def toggle_fullscreen(self, event=None):
         self.is_fullscreen = not getattr(self, "is_fullscreen", False)
@@ -1193,8 +1207,8 @@ class DM_GUI(DMCampaignSessionMixin):
             if hasattr(self, "btn_fullscreen"):
                 self.btn_fullscreen.config(text="⛶")
             self.show_toast(_t("toast_fullscreen_off"), title=_t("menu_fullscreen"), toast_type="info")
-        elif self.map_canvas and getattr(self.map_canvas, "pan_mode", False):
-            self.map_canvas.toggle_pan_mode(False)
+        else:
+            self._deactivate_all_map_tools(except_tool=None)
 
     def toggle_sidebar(self, event=None):
         """Comprime o espande la barra laterale destra del DM (Ctrl+B)."""
@@ -1246,7 +1260,11 @@ class DM_GUI(DMCampaignSessionMixin):
 
         if except_tool != "aoe" and getattr(self, "aoe_mode", False):
             self.aoe_mode = False
+            self.aoe_params = None
             self._aoe_pending_origin = None
+        if except_tool != "aoe" and getattr(self, "map_canvas", None) and getattr(self.map_canvas, "aoe_preview_params", None):
+            self.map_canvas.aoe_preview_params = None
+            self.map_canvas.delete("aoe_preview")
 
         if except_tool != "fow" and getattr(self, "fow_mode_var", None):
             move_lbl = _t("fow_mode_move")
@@ -2477,6 +2495,13 @@ class DM_GUI(DMCampaignSessionMixin):
             handle_create_aoe_request({"aoe_data": aoe_data}, caster_obj, self.server.game_state)
             self.aoe_mode = False
             self._aoe_pending_origin = None
+            if getattr(self, "map_canvas", None):
+                self.map_canvas.aoe_preview_params = None
+                self.map_canvas.delete("aoe_preview")
+                try:
+                    self.map_canvas.config(cursor="")
+                except Exception:
+                    pass
             self.redraw_map_and_players()
             self.show_toast(f"AoE ({aoe_type}) piazzata a [{clicked_hex.q}, {clicked_hex.r}]!", title="🔥 Area d'Effetto", toast_type="success")
             return
@@ -4524,7 +4549,8 @@ fg=TEXT_COLOR, borderwidth=0, highlightthickness=0, font=FONT_MAIN)
         type_var = tk.StringVar(value="sfera")
         frame_radio = ttk.Frame(win)
         frame_radio.pack()
-        ttk.Radiobutton(frame_radio, text=_t("aoe_sphere_cube", default="Sfera/Cubo"), variable=type_var, value="sfera").pack(side=tk.LEFT, padx=3)
+        ttk.Radiobutton(frame_radio, text=_t("aoe_sphere", default="Sfera"), variable=type_var, value="sfera").pack(side=tk.LEFT, padx=3)
+        ttk.Radiobutton(frame_radio, text=_t("aoe_cube", default="Cubo"), variable=type_var, value="cubo").pack(side=tk.LEFT, padx=3)
         ttk.Radiobutton(frame_radio, text=_t("aoe_cone", default="Cono"), variable=type_var, value="cono").pack(side=tk.LEFT, padx=3)
         ttk.Radiobutton(frame_radio, text=_t("aoe_line", default="Linea"), variable=type_var, value="linea").pack(side=tk.LEFT, padx=3)
 
@@ -4587,6 +4613,14 @@ fg=TEXT_COLOR, borderwidth=0, highlightthickness=0, font=FONT_MAIN)
                 "req_save": req_save_var.get(), "stat": stat_var.get(), "dc": dc,
                 "dmg": dmg_entry.get(), "half": half_var.get()
             }
+            if getattr(self, "map_canvas", None):
+                sel_name = self.get_selected_player_name()
+                sel_p = self.server.game_state.find_player(sel_name) if sel_name else None
+                origin_p = list(sel_p.position[:2]) if (sel_p and getattr(sel_p, "position", None)) else None
+                self.map_canvas.aoe_preview_params = {
+                    "type": type_var.get(), "size": sz, "color": color_var.get(), "origin": origin_p
+                }
+                self.map_canvas._draw_aoe_preview()
             messagebox.showinfo("AoE", _t("aoe_click_map_prompt", default="Clicca sulla mappa per confermare il bersaglio / centro dell'area d'effetto."), parent=win)
             win.destroy()
 

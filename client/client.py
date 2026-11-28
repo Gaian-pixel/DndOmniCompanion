@@ -541,6 +541,7 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
         self.map_canvas.on_token_drop_callback = self.on_token_drop
         self.map_canvas.on_tokens_group_drop_callback = self.on_tokens_group_drop
         self.map_canvas.can_move_token_callback = self._can_player_move_token
+        self.map_canvas.on_token_double_click_callback = self._on_token_double_click
         self.map_canvas.is_hex_click_priority_callback = self._is_player_hex_click_priority
         self.map_canvas.set_on_ping_callback(self.on_ping_callback)
         self.map_canvas.set_on_hex_right_click_callback(self.on_hex_right_clicked)
@@ -1079,10 +1080,25 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
         self.master.bind("<p>", self._on_shortcut_pan_key)
         self.master.bind("<P>", self._on_shortcut_pan_key)
 
+    def _on_token_double_click(self, token_name):
+        if token_name == getattr(self, "name", None):
+            self.open_stats_dialog()
+            return
+        if self.map_canvas and hasattr(self.map_canvas, "center_on_token"):
+            self.map_canvas.center_on_token(token_name)
+
     def open_command_palette(self, event=None):
+        existing = getattr(self, "_command_palette_win", None)
+        try:
+            if existing is not None and existing.winfo_exists():
+                existing.destroy()
+                self._command_palette_win = None
+                return "break"
+        except Exception:
+            self._command_palette_win = None
         try:
             from components.ui_components import CommandPaletteDialog
-            CommandPaletteDialog(
+            self._command_palette_win = CommandPaletteDialog(
                 self.master,
                 map_canvas=self.map_canvas,
                 on_action=self._handle_command_palette_action,
@@ -1091,6 +1107,7 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
             )
         except Exception as e:
             print("Error opening CommandPaletteDialog:", e)
+        return "break"
 
     def _handle_command_palette_action(self, action_type, payload):
         if action_type == "roll":
@@ -1205,6 +1222,9 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
         if except_tool != "aoe" and getattr(self, "aoe_mode", False):
             self.aoe_mode = False
             self.aoe_params = None
+        if except_tool != "aoe" and getattr(self, "map_canvas", None) and getattr(self.map_canvas, "aoe_preview_params", None):
+            self.map_canvas.aoe_preview_params = None
+            self.map_canvas.delete("aoe_preview")
         if hasattr(self, "aoe_button") and self.aoe_button and except_tool != "aoe":
             self.aoe_button.configure(style="Tool.TButton")
 
@@ -3324,6 +3344,9 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
             ClientGUI._save_economy_snapshot(self)
             self.network.send(make_create_aoe_request(aoe_data))
             self.aoe_mode = False
+            if getattr(self, "map_canvas", None):
+                self.map_canvas.aoe_preview_params = None
+                self.map_canvas.delete("aoe_preview")
             if hasattr(self, "aoe_button"):
                 self.aoe_button.configure(style="Tool.TButton")
             if getattr(self, "map_canvas", None):
@@ -4052,9 +4075,10 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
         type_var = tk.StringVar(value="sfera")
         frame_radio = ttk.Frame(win)
         frame_radio.pack()
-        ttk.Radiobutton(frame_radio, text=_t("aoe_sphere_cube", default="Sfera/Cubo"), variable=type_var, value="sfera").pack(side=tk.LEFT)
-        ttk.Radiobutton(frame_radio, text=_t("aoe_cone", default="Cono"), variable=type_var, value="cono").pack(side=tk.LEFT)
-        ttk.Radiobutton(frame_radio, text=_t("aoe_line", default="Linea"), variable=type_var, value="linea").pack(side=tk.LEFT)
+        ttk.Radiobutton(frame_radio, text=_t("aoe_sphere", default="Sfera"), variable=type_var, value="sfera").pack(side=tk.LEFT, padx=3)
+        ttk.Radiobutton(frame_radio, text=_t("aoe_cube", default="Cubo"), variable=type_var, value="cubo").pack(side=tk.LEFT, padx=3)
+        ttk.Radiobutton(frame_radio, text=_t("aoe_cone", default="Cono"), variable=type_var, value="cono").pack(side=tk.LEFT, padx=3)
+        ttk.Radiobutton(frame_radio, text=_t("aoe_line", default="Linea"), variable=type_var, value="linea").pack(side=tk.LEFT, padx=3)
         
         ttk.Label(win, text=_t("aoe_size_hexes", default="Raggio / Lunghezza (esagoni):")).pack(pady=5)
         size_entry = ttk.Entry(win, width=10)
@@ -4143,6 +4167,12 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
                 "dmg": dmg_entry.get(), "half": half_var.get(),
                 "slot_level": sel_slot
             }
+            if getattr(self, "map_canvas", None):
+                p_pos = self.players_data.get(self.name, {}).get("position", [0, 0]) if isinstance(getattr(self, "players_data", None), dict) else [0, 0]
+                self.map_canvas.aoe_preview_params = {
+                    "type": type_var.get(), "size": sz, "color": color_var.get(), "origin": p_pos
+                }
+                self.map_canvas._draw_aoe_preview()
             self.show_toast(_t("aoe_click_map_prompt", default="Clicca sulla mappa per confermare il bersaglio / centro dell'area d'effetto."), title="💥 AoE", toast_type="info")
             win.destroy()
             

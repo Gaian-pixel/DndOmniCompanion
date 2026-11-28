@@ -606,6 +606,8 @@ def ensure_dice_sound_file() -> str:
 
 def play_dice_bounce_sound():
     """Riproduce il suono di rimbalzo del dado in modo asincrono."""
+    if os.environ.get("DND_MOCK_AUDIO") == "1":
+        return
     def _play():
         try:
             path = ensure_dice_sound_file()
@@ -1242,11 +1244,11 @@ class Dice3DOverlay:
             self.timer_id = self.canvas.after(20, self._animate_step)
 
     def _render_result_banner(self, pw: float, ph: float):
-        """Disegna la card fluttuante con cornice dorata in basso sulla mappa e pulsante di chiusura."""
-        bw = min(480.0, pw * 0.9)
-        bh = 110.0
+        """Disegna la card fluttuante con cornice dorata sopra la barra HUD inferiore e pulsante di chiusura."""
+        bw = min(460.0, pw * 0.9)
+        bh = 98.0
         bx = (pw - bw) / 2.0
-        by = max(40.0, ph - bh - 24.0)
+        by = max(36.0, ph - bh - 56.0)
         
         # Card Background fluttuante (scura con bordo dorato)
         self.canvas.create_rectangle(
@@ -1279,7 +1281,7 @@ class Dice3DOverlay:
         
         header_text = f"{p_name} • {reason or form}"
         self.canvas.create_text(
-            pw / 2.0, by + 18,
+            pw / 2.0, by + 16,
             text=header_text, font=("Georgia", 11, "bold"),
             fill="#CBD5E1", tags=("dice_3d", "banner")
         )
@@ -1296,14 +1298,15 @@ class Dice3DOverlay:
         
         num_color = "#2ECC71" if is_crit else ("#ED4245" if is_fumble else "#FDE047")
         self.canvas.create_text(
-            pw / 2.0, by + 48,
+            pw / 2.0, by + 44,
             text=res_text, font=("Georgia", 16, "bold"),
             fill=num_color, tags=("dice_3d", "banner")
         )
         
         # Badge di stato
         if is_crit:
-            if "100" in form or any(d.model.name == "d100" for d in self.dice):
+            import re as _re_dice
+            if _re_dice.search(r'\bd(?:100|%)\b', form.lower()) or any(d.model.name == "d100" for d in self.dice):
                 badge = _t("dice_banner_nat100_crit")
             else:
                 badge = _t("dice_banner_nat20_crit")
@@ -1316,7 +1319,7 @@ class Dice3DOverlay:
             b_color = "#94A3B8"
             
         self.canvas.create_text(
-            pw / 2.0, by + 82,
+            pw / 2.0, by + 76,
             text=badge, font=("Segoe UI", 10, "bold" if (is_crit or is_fumble) else "italic"),
             fill=b_color, tags=("dice_3d", "banner")
         )

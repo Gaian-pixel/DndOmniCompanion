@@ -298,6 +298,16 @@ def handle_move_request(data, player, game_state):
             return
         is_teleport = bool(data.get("is_teleport", False))
         is_forced = bool(data.get("is_forced", False))
+        cur_pos_check = getattr(player, "position", None)
+        if (
+            not is_teleport
+            and not is_forced
+            and isinstance(cur_pos_check, (list, tuple))
+            and len(cur_pos_check) >= 2
+            and int(cur_pos_check[0]) == int(to_pos[0])
+            and int(cur_pos_check[1]) == int(to_pos[1])
+        ):
+            return
         if not is_dm and not is_teleport and not is_forced and getattr(game_state, "current_map", None):
             from common.i18n import get_map_scale_info
             if get_map_scale_info(game_state.current_map).get("scale_type") in ("exploration", "world"):
