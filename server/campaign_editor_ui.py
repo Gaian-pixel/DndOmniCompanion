@@ -2475,8 +2475,13 @@ class CampaignEditorDialog(tk.Toplevel):
         super().__init__(master)
         c_name = campaign.name if campaign else "Nuova Campagna Avventura"
         self.title(f"D&D OmniCompanion • Preparazione Campagna: {c_name}")
-        self.minsize(1050, 720)
-        self.geometry("1150x760")
+        self.minsize(900, 600)
+        try:
+            sw = self.winfo_screenwidth() or 1280
+            sh = self.winfo_screenheight() or 800
+            self.geometry(f"{min(1140, max(900, sw - 40))}x{min(720, max(600, sh - 60))}")
+        except Exception:
+            self.geometry("980x660")
         self.transient(master)
         self.grab_set()
         apply_modern_window_style(self)

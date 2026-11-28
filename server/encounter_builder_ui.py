@@ -210,7 +210,7 @@ class EncounterBuilderDialog(tk.Toplevel):
         from common.encounter_calc import calculate_encounter_difficulty
         monster_xps = []
         for m in self.monsters:
-            monster_xps.extend([int(m.get("xp", 0))] * int(m.get("count", 0)))
+            monster_xps.extend([{"xp": int(m.get("xp", 0))}] * int(m.get("count", 0)))
             
         if not monster_xps:
             self.lbl_difficulty.config(text="Difficoltà: -- (0 XP)", foreground="white")

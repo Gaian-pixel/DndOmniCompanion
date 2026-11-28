@@ -105,7 +105,13 @@ class MapEditorWindow(tk.Toplevel):
     def __init__(self, parent):
         super().__init__(parent)
         self.title("Editor Mappe Esagonali")
-        self.minsize(1200, 800)
+        self.minsize(920, 620)
+        try:
+            sw = self.winfo_screenwidth() or 1280
+            sh = self.winfo_screenheight() or 800
+            self.geometry(f"{min(1200, max(920, sw - 40))}x{min(740, max(620, sh - 60))}")
+        except Exception:
+            self.geometry("980x660")
         apply_modern_window_style(self)
 
         self.pois = {}

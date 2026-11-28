@@ -173,8 +173,13 @@ class CompendiumDialog(tk.Toplevel):
             self.title("Compendio Avversari 5e SRD & Manuali PDF • Mostri e PNG")
         else:
             self.title("Compendio 5e SRD & Manuali PDF • Consultazione & Importazione")
-        self.minsize(1060, 700)
-        self.geometry("1160x760")
+        self.minsize(880, 580)
+        try:
+            sw = self.winfo_screenwidth() or 1280
+            sh = self.winfo_screenheight() or 800
+            self.geometry(f"{min(1100, max(880, sw - 40))}x{min(700, max(580, sh - 60))}")
+        except Exception:
+            self.geometry("960x640")
         self.transient(master)
         apply_modern_window_style(self)
 

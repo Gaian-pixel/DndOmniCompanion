@@ -630,44 +630,57 @@ class DM_GUI(DMCampaignSessionMixin):
         map_outer_frame.grid(row=0, column=1, sticky="nsew", padx=4)
         self.map_outer_frame = map_outer_frame
         
-        # LIVELLO 1: Barra Stato Mondo & Mappa (Pillole Interattive)
-        map_top_bar = tk.Frame(map_outer_frame, bg=SURFACE_COLOR, highlightbackground=BORDER_COLOR, highlightthickness=1, padx=8, pady=4)
+        # LIVELLO 1: Barra Stato Mondo & Mappa (2 Righe Compatte per Fit 1024x720+)
+        map_top_bar = tk.Frame(map_outer_frame, bg=SURFACE_COLOR, highlightbackground=BORDER_COLOR, highlightthickness=1, padx=6, pady=3)
         map_top_bar.pack(fill=tk.X, pady=(0, 3))
-        
+
         self.lbl_map_title = tk.Label(map_top_bar, text=_t("dm_tactical_map"), font=FONT_HEADER, bg=SURFACE_COLOR, fg=ACCENT_GOLD)
-        self.lbl_map_title.pack(side=tk.LEFT, padx=(2, 8))
-        
+        self.lbl_map_title.pack(side=tk.LEFT, padx=(2, 6))
+
         pills_frame = tk.Frame(map_top_bar, bg=SURFACE_COLOR)
         pills_frame.pack(side=tk.LEFT, fill=tk.X, expand=True)
-        
+        pills_r1 = tk.Frame(pills_frame, bg=SURFACE_COLOR)
+        pills_r1.pack(fill=tk.X)
+        pills_r2 = tk.Frame(pills_frame, bg=SURFACE_COLOR)
+        pills_r2.pack(fill=tk.X, pady=(2, 0))
+
         self.top_status_time_lbl = tk.Label(
-            pills_frame, text=f"☀️ 08:00 ({_t('period_morning')})", font=FONT_SMALL, 
-            bg=SURFACE_COLOR_ALT, fg=TEXT_COLOR, padx=6, pady=2,
+            pills_r1, text=f"☀️ 08:00 ({_t('period_morning')})", font=FONT_SMALL,
+            bg=SURFACE_COLOR_ALT, fg=TEXT_COLOR, padx=5, pady=1,
             highlightbackground=BORDER_COLOR, highlightthickness=1, cursor="hand2"
         )
         self.top_status_time_lbl.pack(side=tk.LEFT, padx=2)
         self.top_status_time_lbl.bind("<Button-1>", self._show_time_fast_menu)
         ToolTip(self.top_status_time_lbl, "Orologio Campagna (Clicca per avanzare il tempo o aprire il calendario)")
-        
+
         self.top_status_weather_lbl = tk.Label(
-            pills_frame, text=f"🌤️ {_t('weather_clear')}", font=FONT_SMALL, 
-            bg=SURFACE_COLOR_ALT, fg=TEXT_COLOR, padx=6, pady=2,
+            pills_r1, text=f"🌤️ {_t('weather_clear')}", font=FONT_SMALL,
+            bg=SURFACE_COLOR_ALT, fg=TEXT_COLOR, padx=5, pady=1,
             highlightbackground=BORDER_COLOR, highlightthickness=1, cursor="hand2"
         )
         self.top_status_weather_lbl.pack(side=tk.LEFT, padx=2)
         self.top_status_weather_lbl.bind("<Button-1>", self._show_weather_fast_menu)
         ToolTip(self.top_status_weather_lbl, "Clima & Oscurità ambientale 5e (Clicca per cambiare rapidamente)")
-        
+
         self.top_status_combat_lbl = tk.Label(
-            pills_frame, text=_t("status_exploration"), font=FONT_SMALL, 
-            bg=SURFACE_COLOR_ALT, fg=TEXT_MUTED, padx=6, pady=2,
+            pills_r1, text=_t("status_exploration"), font=FONT_SMALL,
+            bg=SURFACE_COLOR_ALT, fg=TEXT_MUTED, padx=5, pady=1,
             highlightbackground=BORDER_COLOR, highlightthickness=1
         )
         self.top_status_combat_lbl.pack(side=tk.LEFT, padx=2)
 
+        self.top_status_automation_lbl = tk.Label(
+            pills_r1, text="⚡ Full Auto", font=FONT_SMALL,
+            bg=SURFACE_COLOR_ALT, fg=ACCENT_GREEN, padx=5, pady=1,
+            highlightbackground=BORDER_COLOR, highlightthickness=1, cursor="hand2"
+        )
+        self.top_status_automation_lbl.pack(side=tk.RIGHT, padx=2)
+        self.top_status_automation_lbl.bind("<Button-1>", lambda e: self.open_automation_settings_dialog())
+        ToolTip(self.top_status_automation_lbl, "Stile Gestione Campagna (Clicca per configurare)")
+
         self.top_status_scale_lbl = tk.Label(
-            pills_frame, text="🗺️ 1 hex = 5 ft", font=FONT_SMALL,
-            bg=SURFACE_COLOR_ALT, fg=ACCENT_GOLD, padx=6, pady=2,
+            pills_r2, text="🗺️ 1 hex = 5 ft", font=FONT_SMALL,
+            bg=SURFACE_COLOR_ALT, fg=ACCENT_GOLD, padx=5, pady=1,
             highlightbackground=BORDER_COLOR, highlightthickness=1, cursor="hand2"
         )
         self.top_status_scale_lbl.pack(side=tk.LEFT, padx=2)
@@ -675,17 +688,17 @@ class DM_GUI(DMCampaignSessionMixin):
         ToolTip(self.top_status_scale_lbl, "Scala Mappa Attiva (Clicca per cambiare scala del righello)")
 
         self.top_status_grid_lbl = tk.Label(
-            pills_frame, text="🌐 Griglia: Esagonale", font=FONT_SMALL,
-            bg=SURFACE_COLOR_ALT, fg=ACCENT_GOLD, padx=6, pady=2,
+            pills_r2, text="🌐 Griglia: Esagonale", font=FONT_SMALL,
+            bg=SURFACE_COLOR_ALT, fg=ACCENT_GOLD, padx=5, pady=1,
             highlightbackground=BORDER_COLOR, highlightthickness=1, cursor="hand2"
         )
         self.top_status_grid_lbl.pack(side=tk.LEFT, padx=2)
         self.top_status_grid_lbl.bind("<Button-1>", self._show_grid_type_menu)
         ToolTip(self.top_status_grid_lbl, lambda: _t("grid_type_menu"))
-        
+
         self.top_status_env_lbl = tk.Label(
-            pills_frame, text=_t("map_env_outdoor"), font=FONT_SMALL,
-            bg=SURFACE_COLOR_ALT, fg=ACCENT_GREEN, padx=6, pady=2,
+            pills_r2, text=_t("map_env_outdoor"), font=FONT_SMALL,
+            bg=SURFACE_COLOR_ALT, fg=ACCENT_GREEN, padx=5, pady=1,
             highlightbackground=BORDER_COLOR, highlightthickness=1, cursor="hand2"
         )
         self.top_status_env_lbl.pack(side=tk.LEFT, padx=2)
@@ -693,22 +706,13 @@ class DM_GUI(DMCampaignSessionMixin):
         ToolTip(self.top_status_env_lbl, lambda: _t("map_env_tooltip"))
 
         self.top_status_map_lbl = tk.Label(
-            pills_frame, text="🗺️ Mappe", font=FONT_SMALL,
-            bg=SURFACE_COLOR_ALT, fg=TEXT_COLOR, padx=6, pady=2,
+            pills_r2, text="🗺️ Mappe", font=FONT_SMALL,
+            bg=SURFACE_COLOR_ALT, fg=TEXT_COLOR, padx=5, pady=1,
             highlightbackground=BORDER_COLOR, highlightthickness=1, cursor="hand2"
         )
         self.top_status_map_lbl.pack(side=tk.LEFT, padx=2)
         self.top_status_map_lbl.bind("<Button-1>", lambda e: self.open_map_manager_dialog())
         ToolTip(self.top_status_map_lbl, "Gestisci, crea, ridimensiona o cambia mappa di sessione")
-        
-        self.top_status_automation_lbl = tk.Label(
-            pills_frame, text="⚡ Full Auto", font=FONT_SMALL,
-            bg=SURFACE_COLOR_ALT, fg=ACCENT_GREEN, padx=6, pady=2,
-            highlightbackground=BORDER_COLOR, highlightthickness=1, cursor="hand2"
-        )
-        self.top_status_automation_lbl.pack(side=tk.RIGHT, padx=2)
-        self.top_status_automation_lbl.bind("<Button-1>", lambda e: self.open_automation_settings_dialog())
-        ToolTip(self.top_status_automation_lbl, "Stile Gestione Campagna (Clicca per configurare)")
         
         # LIVELLO 2: Barra Dedicata Controlli Nebbia di Guerra (FoW) & Visione
         fow_toolbar = tk.Frame(map_outer_frame, bg=SURFACE_COLOR, highlightbackground=BORDER_COLOR, highlightthickness=1, padx=8, pady=3)
@@ -871,12 +875,12 @@ class DM_GUI(DMCampaignSessionMixin):
         ToolTip(self.btn_mute, _t("tooltip_mute_mic"))
         
         # Tab 2 ("Iniziativa & PG" - Layout Compatto a Griglie)
-        tab_combat = ttk.Frame(self.right_notebook, padding=6)
+        tab_combat = ttk.Frame(self.right_notebook, padding=4)
         self.tab_combat = tab_combat
         self.right_notebook.add(tab_combat, text=_t("tab_party_initiative"))
         
         combat_hdr_row = tk.Frame(tab_combat, bg=BG_COLOR)
-        combat_hdr_row.pack(fill=tk.X, pady=(0, 4))
+        combat_hdr_row.pack(fill=tk.X, pady=(0, 2))
         self.lbl_combatants_hdr = tk.Label(combat_hdr_row, text=_t("dm_combatants_header"), font=FONT_HEADER, bg=BG_COLOR, fg=ACCENT_GOLD)
         self.lbl_combatants_hdr.pack(side=tk.LEFT)
         
@@ -901,13 +905,13 @@ class DM_GUI(DMCampaignSessionMixin):
         # Container Player Listbox (espandibile verticalmente)
         list_frame = tk.Frame(tab_combat, bg=SURFACE_COLOR, highlightbackground=BORDER_COLOR, highlightthickness=1)
         self.combat_list_frame = list_frame
-        list_frame.pack(fill=tk.BOTH, expand=True, side=tk.TOP, pady=(0, 4))
+        list_frame.pack(fill=tk.BOTH, expand=True, side=tk.TOP, pady=(0, 2))
 
         scrollbar = ttk.Scrollbar(list_frame, orient=tk.VERTICAL)
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
 
         self.player_listbox = tk.Listbox(
-            list_frame, bg=SURFACE_COLOR, fg=TEXT_COLOR, font=FONT_MAIN,
+            list_frame, bg=SURFACE_COLOR, fg=TEXT_COLOR, font=FONT_MAIN, height=6,
             selectbackground=ACCENT_GOLD, selectforeground=TEXT_DARK,
             selectmode=tk.EXTENDED,
             borderwidth=0, relief="flat", highlightthickness=0, yscrollcommand=scrollbar.set
@@ -920,8 +924,8 @@ class DM_GUI(DMCampaignSessionMixin):
         self.player_listbox.bind("<<ListboxSelect>>", self.on_player_selected)
 
         # Barra Azioni Rapide Inline per Entità Selezionata (separata da npc_actions_frame)
-        self.selected_entity_quick_bar = tk.Frame(tab_combat, bg=SURFACE_COLOR, highlightbackground=BORDER_COLOR, highlightthickness=1, padx=6, pady=4)
-        self.selected_entity_quick_bar.pack(fill=tk.X, side=tk.TOP, pady=(0, 4))
+        self.selected_entity_quick_bar = tk.Frame(tab_combat, bg=SURFACE_COLOR, highlightbackground=BORDER_COLOR, highlightthickness=1, padx=5, pady=3)
+        self.selected_entity_quick_bar.pack(fill=tk.X, side=tk.TOP, pady=(0, 2))
         tk.Label(self.selected_entity_quick_bar, text="ΔHP:", font=FONT_SMALL, bg=SURFACE_COLOR, fg=TEXT_MUTED).pack(side=tk.LEFT, padx=(0, 3))
         self.quick_hp_var = tk.StringVar(value="5")
         self.quick_hp_entry = ttk.Entry(self.selected_entity_quick_bar, textvariable=self.quick_hp_var, width=4, justify="center")
@@ -944,13 +948,13 @@ class DM_GUI(DMCampaignSessionMixin):
         ToolTip(self.btn_quick_center, "Centra la mappa sull'entità selezionata")
 
         # Badge Bilanciamento 5e
-        self.lbl_encounter_diff = tk.Label(tab_combat, text=_t("lbl_balance_waiting"), font=FONT_SMALL, bg=SURFACE_COLOR_ALT, fg=TEXT_MUTED, padx=6, pady=3, highlightbackground=BORDER_COLOR, highlightthickness=1)
-        self.lbl_encounter_diff.pack(fill=tk.X, side=tk.TOP, pady=(0, 4))
+        self.lbl_encounter_diff = tk.Label(tab_combat, text=_t("lbl_balance_waiting"), font=FONT_SMALL, bg=SURFACE_COLOR_ALT, fg=TEXT_MUTED, padx=6, pady=2, highlightbackground=BORDER_COLOR, highlightthickness=1)
+        self.lbl_encounter_diff.pack(fill=tk.X, side=tk.TOP, pady=(0, 2))
 
         # Azioni Rapide PNG Selezionato ([UX-M08] Container ad altezza limitata con scroll)
         self.npc_actions_frame = ttk.LabelFrame(tab_combat, text=_t("npc_actions_header"))
-        self.npc_actions_frame.pack(fill=tk.X, side=tk.TOP, pady=(0, 4))
-        self.npc_actions_canvas = tk.Canvas(self.npc_actions_frame, height=170, bg=SURFACE_COLOR, highlightthickness=0)
+        self.npc_actions_frame.pack(fill=tk.X, side=tk.TOP, pady=(0, 2))
+        self.npc_actions_canvas = tk.Canvas(self.npc_actions_frame, height=105, bg=SURFACE_COLOR, highlightthickness=0)
         self.npc_actions_scroll = ttk.Scrollbar(self.npc_actions_frame, orient="vertical", command=self.npc_actions_canvas.yview)
         self.npc_actions_inner = ttk.Frame(self.npc_actions_canvas)
         self.npc_actions_inner.bind(
@@ -988,25 +992,26 @@ class DM_GUI(DMCampaignSessionMixin):
         self.npc_actions_canvas.bind("<Leave>", _unbind_npc_wheel)
         
         # Griglia 1: Regia Combattimento & Visibilità (2x2 compatta)
-        combat_grid = tk.Frame(tab_combat, bg=SURFACE_COLOR, highlightbackground=BORDER_COLOR, highlightthickness=1, padx=6, pady=5)
-        combat_grid.pack(fill=tk.X, side=tk.TOP, pady=(0, 4))
+        combat_grid = tk.Frame(tab_combat, bg=SURFACE_COLOR, highlightbackground=BORDER_COLOR, highlightthickness=1, padx=5, pady=3)
+        combat_grid.pack(fill=tk.X, side=tk.TOP, pady=(0, 2))
         combat_grid.columnconfigure(0, weight=1)
         combat_grid.columnconfigure(1, weight=1)
 
         self.btn_combat = ttk.Button(combat_grid, text=_t("btn_start_combat"), command=self.toggle_combat, style='Gold.TButton')
-        self.btn_combat.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 3))
+        self.btn_combat.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 2))
 
         self.btn_mass_npc_initiative = ttk.Button(combat_grid, text=_t("btn_roll_all_npcs"), command=self.roll_all_npcs_initiative, style='Primary.TButton')
-        self.btn_mass_npc_initiative.grid(row=1, column=0, sticky="ew", padx=(0, 2), pady=(0, 3))
+        self.btn_mass_npc_initiative.grid(row=1, column=0, sticky="ew", padx=(0, 2), pady=(0, 2))
 
         self.btn_hide_reveal = ttk.Button(combat_grid, text=_t("btn_hide_reveal"), command=self.toggle_hide_reveal, style='Dark.TButton')
-        self.btn_hide_reveal.grid(row=1, column=1, sticky="ew", padx=(2, 0), pady=(0, 3))
+        self.btn_hide_reveal.grid(row=1, column=1, sticky="ew", padx=(2, 0), pady=(0, 2))
 
         self.btn_split_loot = ttk.Button(combat_grid, text=_t("btn_split_loot"), command=self.split_loot_dialog, style="Gold.TButton")
         self.btn_split_loot.grid(row=2, column=0, columnspan=2, sticky="ew")
         
         # Griglia 2: Schieramento Incontri & Creazione PNG (2x2 in basso)
-        spawn_grid = tk.Frame(tab_combat, bg=SURFACE_COLOR, highlightbackground=BORDER_COLOR, highlightthickness=1, padx=6, pady=5)
+        spawn_grid = tk.Frame(tab_combat, bg=SURFACE_COLOR, highlightbackground=BORDER_COLOR, highlightthickness=1, padx=5, pady=3)
+        self.spawn_grid = spawn_grid
         spawn_grid.pack(fill=tk.X, side=tk.BOTTOM)
         spawn_grid.columnconfigure(0, weight=1)
         spawn_grid.columnconfigure(1, weight=1)
@@ -3032,7 +3037,16 @@ h1 {{ color: #F59E0B; border-bottom: 2px solid #D97706; padding-bottom: 8px; }}
         self.update_player_list()
 
     def update_player_list(self):
-        current_selection=self.player_listbox.curselection()
+        current_selection = self.player_listbox.curselection()
+        prev_names = getattr(self, "_listbox_player_names", [])
+        selected_names = [
+            prev_names[idx] for idx in current_selection
+            if 0 <= idx < len(prev_names) and prev_names[idx] is not None
+        ]
+        try:
+            prev_yview = self.player_listbox.yview()
+        except Exception:
+            prev_yview = (0.0, 1.0)
         self.player_listbox.delete(0, tk.END)
         
         gs = self.server.game_state
@@ -3112,7 +3126,8 @@ h1 {{ color: #F59E0B; border-bottom: 2px solid #D97706; padding-bottom: 8px; }}
             for m in monsters:
                 cr = 1
                 if getattr(m, "full_sheet", None):
-                    cr = m.full_sheet.get("cr", 1) or 1
+                    raw_cr = m.full_sheet.get("cr")
+                    cr = raw_cr if raw_cr not in (None, "") else 1
                 monster_crs.append(cr)
                 
             if party_levels and monster_crs:
@@ -3173,9 +3188,23 @@ h1 {{ color: #F59E0B; border-bottom: 2px solid #D97706; padding-bottom: 8px; }}
                     else:
                         self.player_listbox.itemconfig(i, {'bg': SURFACE_COLOR, 'fg': TEXT_COLOR})
 
-        if current_selection:
-            try: self.player_listbox.selection_set(current_selection[0])
-            except tk.TclError: pass
+        if selected_names:
+            for r_idx, row_nm in enumerate(getattr(self, "_listbox_player_names", [])):
+                if row_nm in selected_names:
+                    try:
+                        self.player_listbox.selection_set(r_idx)
+                    except tk.TclError:
+                        pass
+        elif current_selection:
+            try:
+                self.player_listbox.selection_set(current_selection[0])
+            except tk.TclError:
+                pass
+        if prev_yview:
+            try:
+                self.player_listbox.yview_moveto(prev_yview[0])
+            except Exception:
+                pass
 
     def _format_dm_player_row(self, p, prefix="  ", is_turn=False, in_combat=True):
         """Format a single DM player/entity listbox line with HP, temp HP, concentration, ready, and turn economy badges."""
@@ -3325,7 +3354,17 @@ h1 {{ color: #F59E0B; border-bottom: 2px solid #D97706; padding-bottom: 8px; }}
             messagebox.showerror("Errore", f"Impossibile condividere l'immagine:\n{e}")
 
     def open_map_editor(self):
-        editor_window=MapEditorWindow(self.master); editor_window.grab_set()
+        existing = getattr(self, "_map_editor_window", None)
+        if isinstance(existing, tk.Toplevel):
+            try:
+                if existing.winfo_exists():
+                    existing.lift()
+                    existing.focus_force()
+                    return existing
+            except Exception:
+                pass
+        self._map_editor_window = MapEditorWindow(self.master)
+        return self._map_editor_window
 
     def create_chat_tab(self, name):
         if name in self.chat_tabs: return
@@ -4106,7 +4145,7 @@ fg=TEXT_COLOR, borderwidth=0, highlightthickness=0, font=FONT_MAIN)
         broadcast(self.server.game_state, make_game_state(self.server.game_state.get_state_dict()))
         self.log_to_chat(f"[SISTEMA] {player_name} è ora {'nascosto' if is_hid else 'visibile'}.")
 
-    def on_player_selected(self, event):
+    def on_player_selected(self, event=None):
         actions_host = getattr(self, "npc_actions_inner", None) or getattr(self, "npc_actions_frame", None)
         if actions_host is None:
             return
@@ -4286,6 +4325,32 @@ fg=TEXT_COLOR, borderwidth=0, highlightthickness=0, font=FONT_MAIN)
                 except (ValueError, TypeError):
                     pass
 
+        if not dmg_dice:
+            m_dmg = re.search(r'\(([0-9]+d[0-9]+(?:\s*[+-]\s*[0-9]+)?)\)', desc)
+            if m_dmg:
+                dmg_dice = m_dmg.group(1).replace(" ", "")
+
+        tgt_name = getattr(getattr(self, "map_canvas", None), "current_target_name", None)
+        if atk_bonus is not None and monster_obj is not None and tgt_name and tgt_name != npc_name:
+            tgt_obj = self.server.game_state.find_player(tgt_name) if hasattr(self, "server") else None
+            if tgt_obj is not None:
+                from server.rules.combat import handle_attack_request
+                dmg_type = (action_dict.get("damage_type") if isinstance(action_dict, dict) else None) or "Tagliente"
+                handle_attack_request(
+                    {
+                        "target_name": tgt_name,
+                        "weapon_name": act_name,
+                        "hit_bonus": int(atk_bonus),
+                        "damage_formula": dmg_dice or "1d4",
+                        "damage_type": dmg_type,
+                    },
+                    monster_obj,
+                    self.server.game_state,
+                )
+                self.update_player_list()
+                self.redraw_map_and_players()
+                return
+
         if atk_bonus is not None:
             mod_str = f"+{atk_bonus}" if int(atk_bonus) >= 0 else str(atk_bonus)
             try:
@@ -4293,11 +4358,6 @@ fg=TEXT_COLOR, borderwidth=0, highlightthickness=0, font=FONT_MAIN)
                 msg += f"\nTiro per Colpire: {res['total']} (Dado: {res['rolls'][0]})"
             except Exception:
                 pass
-            
-        if not dmg_dice:
-            m_dmg = re.search(r'\(([0-9]+d[0-9]+(?:\s*[+-]\s*[0-9]+)?)\)', desc)
-            if m_dmg:
-                dmg_dice = m_dmg.group(1).replace(" ", "")
 
         if dmg_dice:
             try:

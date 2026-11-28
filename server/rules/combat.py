@@ -3102,6 +3102,25 @@ def handle_attack_request(data, player, game_state):
                         "is_crit": is_crit,
                         "weapon_name": weapon_name
                     }
+                    target_player._last_hit_for_reaction = {
+                        "attacker": player.name,
+                        "hit_roll": hit_roll,
+                        "hits": True,
+                        "base_ac": target_ac,
+                        "target_ac": target_ac,
+                        "is_crit": is_crit,
+                        "is_ranged": is_ranged_att,
+                        "weapon_name": weapon_name,
+                        "damage_type": damage_type,
+                        "damage_taken": dmg_val + bonus_radiant_dmg,
+                        "final_dmg": dmg_val + bonus_radiant_dmg,
+                        "dmg_to_hp": 0,
+                        "temp_absorbed": 0,
+                        "old_hp": int(getattr(target_player, "hp", 0) or 0),
+                        "was_incapacitated": bool(is_condition_active(t_cond, "Incapacitato") or getattr(target_player, "hp", 1) <= 0),
+                    }
+                    from server.rules.reaction_magic import maybe_prompt_defense_reactions
+                    maybe_prompt_defense_reactions(target_player, player, target_player._last_hit_for_reaction, game_state)
                     if not hasattr(game_state, "pending_damages"):
                         game_state.pending_damages = {}
                     game_state.pending_damages[pending_id] = pending_info

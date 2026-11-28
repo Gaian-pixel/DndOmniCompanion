@@ -27,7 +27,13 @@ def open_optional_rules_tools_dialog(dm_gui, initial_tab: int = 0):
 
     win = tk.Toplevel(dm_gui.master)
     win.title("📕 Strumenti Regole 5e (PHB / DMG / MM / XGtE / TCE)")
-    win.minsize(780, 640)
+    win.minsize(720, 560)
+    try:
+        sw = win.winfo_screenwidth() or 1280
+        sh = win.winfo_screenheight() or 800
+        win.geometry(f"{min(860, max(720, sw - 60))}x{min(680, max(560, sh - 80))}")
+    except Exception:
+        pass
     win.transient(dm_gui.master)
     apply_modern_window_style(win)
 
