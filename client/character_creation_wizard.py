@@ -2363,8 +2363,13 @@ class CharacterCreationWizard(tk.Toplevel):
     def __init__(self, master, manager, on_complete_callback):
         super().__init__(master)
         self.title(f"{_t('app_title')} • {_t('wizard_window_title')}")
-        self.minsize(700, 720)
-        self.geometry("760x780")
+        self.minsize(680, 560)
+        try:
+            sw = self.winfo_screenwidth() or 1280
+            sh = self.winfo_screenheight() or 800
+            self.geometry(f"{min(760, max(680, sw - 40))}x{min(720, max(560, sh - 80))}")
+        except Exception:
+            self.geometry("760x640")
         apply_modern_window_style(self)
         self.transient(master)
         self.grab_set()

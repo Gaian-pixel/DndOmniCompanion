@@ -2145,7 +2145,17 @@ class CharacterSheetFrame(ttk.Frame):
             win.destroy()
 
         ttk.Button(container, text="🌿 Assumi Forma Selvatica", command=do_transform, style="Gold.TButton").pack(fill=tk.X, pady=6)
-        ttk.Button(container, text="Annulla", command=win.destroy).pack(fill=tk.X)
+        btn_frame = ttk.Frame(win)
+        btn_frame.pack(fill=tk.X, padx=14, pady=(0, 12))
+        def _close_ws():
+            try: win.grab_release()
+            except Exception: pass
+            try:
+                if win.winfo_exists(): win.destroy()
+            except Exception: pass
+        win.protocol("WM_DELETE_WINDOW", _close_ws)
+        win.bind("<Escape>", lambda e: _close_ws())
+        ttk.Button(container, text="Annulla", command=_close_ws).pack(fill=tk.X)
 
     def open_font_of_magic_dialog(self):
         """Apre il dialogo Fonte di Magia e Metamagia per Stregoni (D&D 5e RAW PHB p. 101)."""
@@ -3263,6 +3273,24 @@ class CharacterSheetFrame(ttk.Frame):
         if hasattr(self, "update_death_saves_ui"):
             try:
                 self.update_death_saves_ui()
+            except Exception:
+                pass
+        if isinstance(getattr(self.character, "currency", None), dict) and hasattr(self, "currency_vars"):
+            for coin, var in self.currency_vars.items():
+                try:
+                    var.set(int(self.character.currency.get(coin, 0) or 0))
+                except Exception:
+                    pass
+            if hasattr(self, "initial_currency"):
+                self.initial_currency = dict(self.character.currency)
+        if hasattr(self, "refresh_custom_resources_ui"):
+            try:
+                self.refresh_custom_resources_ui()
+            except Exception:
+                pass
+        if hasattr(self, "refresh_inventory_grid"):
+            try:
+                self.refresh_inventory_grid()
             except Exception:
                 pass
         if hasattr(self, "_update_vitals_display"):
@@ -4817,8 +4845,16 @@ class CharacterSheetFrame(ttk.Frame):
             
         btn_box = tk.Frame(body, bg=SURFACE_COLOR)
         btn_box.pack(fill=tk.X, pady=(4, 0))
+        def _close_custom_it():
+            try: win.grab_release()
+            except Exception: pass
+            try:
+                if win.winfo_exists(): win.destroy()
+            except Exception: pass
+        win.protocol("WM_DELETE_WINDOW", _close_custom_it)
+        win.bind("<Escape>", lambda e: _close_custom_it())
         ttk.Button(btn_box, text="💾 Salva nello Zaino", command=save_custom, style="Gold.TButton").pack(side=tk.RIGHT, padx=4)
-        ttk.Button(btn_box, text="Annulla", command=win.destroy).pack(side=tk.RIGHT, padx=4)
+        ttk.Button(btn_box, text="Annulla", command=_close_custom_it).pack(side=tk.RIGHT, padx=4)
 
     def open_item_details_dialog(self, idx, item):
         win = tk.Toplevel(self)

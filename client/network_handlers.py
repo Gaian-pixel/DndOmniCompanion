@@ -300,17 +300,34 @@ class ClientNetworkHandlersMixin:
 
     def handle_quest_list_update(self, data):
         self.quests = data.get("quests", [])
+        qd = getattr(self, "_quest_dialog", None)
+        if isinstance(qd, tk.Toplevel):
+            try:
+                if qd.winfo_exists():
+                    qd.refresh_list(new_quests=self.quests)
+            except Exception:
+                pass
         self.show_toast("Registro Missioni aggiornato dal Dungeon Master!", title="📜 Missioni Aggiornate", toast_type="gold")
 
     def open_quest_log_dialog(self):
         """Apre il registro interattivo delle missioni ed obiettivi della campagna."""
+        existing = getattr(self, "_quest_dialog", None)
+        if isinstance(existing, tk.Toplevel):
+            try:
+                if existing.winfo_exists():
+                    existing.lift()
+                    existing.focus_force()
+                    return existing
+            except Exception:
+                pass
         from components.quest_ui import QuestLogDialog
         quests = getattr(self, "quests", []) or []
         if not quests and isinstance(getattr(self, "game_state", None), dict):
             quests = self.game_state.get("quests") or []
         if not quests and hasattr(self, "server") and getattr(self.server, "game_state", None):
             quests = getattr(self.server.game_state, "quests", [])
-        QuestLogDialog(self.master, {"quests": quests}, is_dm=False, network_or_server=getattr(self, "network", None))
+        self._quest_dialog = QuestLogDialog(self.master, {"quests": quests}, is_dm=False, network_or_server=getattr(self, "network", None))
+        return self._quest_dialog
 
     def handle_journal_sync(self, data):
         """Riceve l'aggiornamento in tempo reale del Diario di Campagna dal Dungeon Master."""
@@ -388,14 +405,24 @@ class ClientNetworkHandlersMixin:
             if self.active_character:
                 if not hasattr(self.active_character, "currency") or not isinstance(self.active_character.currency, dict):
                     self.active_character.currency = {"MR": 0, "MA": 0, "ME": 0, "MO": 0, "MP": 0}
-                self.active_character.currency[coin] = self.active_character.currency.get(coin, 0) + amount
+                self.active_character.currency[coin] = max(0, self.active_character.currency.get(coin, 0) + amount)
                 self.character_manager.save_characters()
                 if hasattr(self, 'stats_window') and self.stats_window and self.stats_window.winfo_exists():
                     if hasattr(self.stats_window, "currency_vars") and coin in self.stats_window.currency_vars:
                         self.stats_window.currency_vars[coin].set(self.active_character.currency[coin])
                     if hasattr(self.stats_window, "initial_currency"):
                         self.stats_window.initial_currency[coin] = self.active_character.currency[coin]
-            self.show_toast(f"Il Dungeon Master ha APPROVATO la richiesta!\nHai ricevuto +{amount} {coin}.", title="Valuta Accreditata!", toast_type="gold")
+                sd = getattr(self, "_shop_dialog", None)
+                if isinstance(sd, tk.Toplevel):
+                    try:
+                        if sd.winfo_exists():
+                            sd._update_gold_badge()
+                    except Exception:
+                        pass
+            if amount < 0:
+                self.show_toast(f"Spesi {abs(amount)} {coin} ({reason or 'Acquisto'}).", title="💰 Acquisto", toast_type="gold")
+            else:
+                self.show_toast(f"Il Dungeon Master ha APPROVATO la richiesta!\nHai ricevuto +{amount} {coin}.", title="Valuta Accreditata!", toast_type="gold")
         else:
             msg = reason or "La tua richiesta di valuta è stata respinta dal Master."
             self.show_toast(msg, title="Richiesta Respinta", toast_type="warning")
@@ -510,11 +537,22 @@ class ClientNetworkHandlersMixin:
                 if not hasattr(self.active_character, "inventory_grid") or not isinstance(self.active_character.inventory_grid, list):
                     self.active_character.inventory_grid = [None] * 25
                 clean_item = {k: v for k, v in item.items() if k not in ("action", "target_collection")}
+                is_shop_buy = (str(reason or "") == "Acquisto Shop")
                 placed = False
-                if slot_idx is not None and 0 <= slot_idx < len(self.active_character.inventory_grid) and self.active_character.inventory_grid[slot_idx] is None:
+                if is_shop_buy:
+                    if slot_idx is not None and 0 <= slot_idx < len(self.active_character.inventory_grid):
+                        self.active_character.inventory_grid[slot_idx] = clean_item
+                        placed = True
+                    else:
+                        for i, slot_it in enumerate(self.active_character.inventory_grid):
+                            if isinstance(slot_it, dict) and slot_it.get("name") == it_name:
+                                self.active_character.inventory_grid[i] = clean_item
+                                placed = True
+                                break
+                if not placed and slot_idx is not None and 0 <= slot_idx < len(self.active_character.inventory_grid) and self.active_character.inventory_grid[slot_idx] is None:
                     self.active_character.inventory_grid[slot_idx] = clean_item
                     placed = True
-                else:
+                elif not placed:
                     for i in range(len(self.active_character.inventory_grid)):
                         if self.active_character.inventory_grid[i] is None:
                             self.active_character.inventory_grid[i] = clean_item
@@ -525,8 +563,12 @@ class ClientNetworkHandlersMixin:
                 self.character_manager.save_characters()
                 if hasattr(self, 'stats_window') and self.stats_window and self.stats_window.winfo_exists():
                     self.stats_window.refresh_inventory_grid()
-                self.network.send(make_update_full_sheet_request(self.active_character.to_dict()))
-            self.show_toast(f"Il Dungeon Master ha APPROVATO '{it_name}'!\nL'oggetto è stato aggiunto al tuo inventario.", title="Oggetto Approvato!", toast_type="success")
+                if not is_shop_buy:
+                    self.network.send(make_update_full_sheet_request(self.active_character.to_dict()))
+            if str(reason or "") == "Acquisto Shop":
+                self.show_toast(f"Acquisto completato: '{it_name}' aggiunto allo zaino.", title="💰 Shop", toast_type="success")
+            else:
+                self.show_toast(f"Il Dungeon Master ha APPROVATO '{it_name}'!\nL'oggetto è stato aggiunto al tuo inventario.", title="Oggetto Approvato!", toast_type="success")
         else:
             act_disp = "la rimozione di" if is_remove else "la richiesta per"
             msg = reason or f"La richiesta per {act_disp} '{it_name}' è stata respinta dal Master."

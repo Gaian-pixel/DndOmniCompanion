@@ -3598,15 +3598,35 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
 
     def open_quest_dialog(self):
         try:
+            existing = getattr(self, "_quest_dialog", None)
+            if isinstance(existing, tk.Toplevel) and existing.winfo_exists():
+                existing.lift()
+                existing.focus_force()
+                return existing
             from components.quest_ui import QuestLogDialog
-            QuestLogDialog(self.master, self.game_state, is_dm=False, network_or_server=self.network)
+            quests = getattr(self, "quests", None)
+            gs = self.game_state if quests is None else dict(self.game_state or {}, quests=quests)
+            self._quest_dialog = QuestLogDialog(self.master, gs, is_dm=False, network_or_server=self.network)
+            return self._quest_dialog
         except Exception as e:
             messagebox.showerror("Errore", f"Impossibile aprire il diario: {e}")
 
     def open_shop_dialog(self):
         try:
+            existing = getattr(self, "_shop_dialog", None)
+            if isinstance(existing, tk.Toplevel) and existing.winfo_exists():
+                existing.lift()
+                existing.focus_force()
+                return existing
             from components.shop_ui import ShopDialog
-            ShopDialog(self.master, self.game_state, is_dm=False, network_or_server=self.network)
+            self._shop_dialog = ShopDialog(
+                self.master,
+                self.game_state,
+                is_dm=False,
+                network_or_server=self.network,
+                get_gold_callback=lambda: int((getattr(getattr(self, "active_character", None), "currency", None) or {}).get("MO", 0) or 0),
+            )
+            return self._shop_dialog
         except Exception as e:
             messagebox.showerror("Errore", f"Impossibile aprire i negozi: {e}")
 
@@ -4764,6 +4784,20 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
             self.campaign_journal = CampaignJournal.from_dict(j_data)
             if hasattr(self, "journal_dialog") and self.journal_dialog and self.journal_dialog.winfo_exists():
                 self.journal_dialog.update_journal(self.campaign_journal)
+        sd = getattr(self, "_shop_dialog", None)
+        if isinstance(sd, tk.Toplevel):
+            try:
+                if sd.winfo_exists():
+                    sd.refresh_shops(self.game_state)
+            except Exception:
+                pass
+        qd = getattr(self, "_quest_dialog", None)
+        if isinstance(qd, tk.Toplevel):
+            try:
+                if qd.winfo_exists():
+                    qd.refresh_list(new_game_state=self.game_state, new_quests=getattr(self, "quests", None))
+            except Exception:
+                pass
 
     def show_turn_banner(self):
         banner = tk.Toplevel(self.master)

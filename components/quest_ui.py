@@ -16,9 +16,22 @@ class QuestLogDialog(tk.Toplevel):
         self.game_state = game_state
         self.is_dm = is_dm
         self.network = network_or_server
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.bind("<Escape>", lambda e: self._on_close())
         
         self.create_widgets()
         self.refresh_list()
+
+    def _on_close(self):
+        try:
+            self.grab_release()
+        except Exception:
+            pass
+        try:
+            if self.winfo_exists():
+                self.destroy()
+        except Exception:
+            pass
         
     def create_widgets(self):
         main_frame = ttk.Frame(self, padding="15")
@@ -65,7 +78,13 @@ class QuestLogDialog(tk.Toplevel):
             return self.game_state.get("quests", [])
         return getattr(self.game_state, "quests", [])
 
-    def refresh_list(self):
+    def refresh_list(self, new_game_state=None, new_quests=None):
+        if new_quests is not None:
+            self.game_state = {"quests": list(new_quests)}
+        elif new_game_state is not None:
+            self.game_state = new_game_state
+        prev_sel = self.quest_listbox.curselection()
+        prev_idx = prev_sel[0] if prev_sel else None
         self.quest_listbox.delete(0, tk.END)
         quests = self._get_quests()
         for i, q in enumerate(quests):
@@ -73,6 +92,9 @@ class QuestLogDialog(tk.Toplevel):
             status = "✅" if is_done else "📜"
             chap = f"[{q.get('chapter')}] " if q.get("chapter") else ""
             self.quest_listbox.insert(tk.END, f"{status} {chap}{q.get('title', 'Senza Titolo')}")
+        if prev_idx is not None and 0 <= prev_idx < len(quests):
+            self.quest_listbox.selection_set(prev_idx)
+            self.on_select(None)
 
     def on_select(self, event):
         sel = self.quest_listbox.curselection()
@@ -195,8 +217,26 @@ class QuestEditorDialog(tk.Toplevel):
             
         btn_frame = ttk.Frame(main_frame)
         btn_frame.pack(fill=tk.X)
+        def _close_ed():
+            try:
+                self.grab_release()
+            except Exception:
+                pass
+            try:
+                if self.winfo_exists():
+                    self.destroy()
+            except Exception:
+                pass
+            try:
+                if hasattr(self.parent, "winfo_exists") and self.parent.winfo_exists():
+                    self.parent.grab_set()
+            except Exception:
+                pass
+        self._close_ed = _close_ed
+        self.protocol("WM_DELETE_WINDOW", _close_ed)
+        self.bind("<Escape>", lambda e: _close_ed())
         ttk.Button(btn_frame, text="Salva", style="Success.TButton", command=self.on_save).pack(side=tk.RIGHT, padx=5)
-        ttk.Button(btn_frame, text="Annulla", command=self.destroy).pack(side=tk.RIGHT)
+        ttk.Button(btn_frame, text="Annulla", command=_close_ed).pack(side=tk.RIGHT)
         
         self.title_entry.focus_set()
         
@@ -207,6 +247,6 @@ class QuestEditorDialog(tk.Toplevel):
             return
         d = self.desc_text.get("1.0", tk.END).strip()
         self.parent.save_quest(t, d, self.quest_idx)
-        self.destroy()
+        self._close_ed()
 
 

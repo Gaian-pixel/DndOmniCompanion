@@ -493,7 +493,8 @@ def handle_buy_item_request(data, player, game_state):
     # Invia notifiche di sincronizzazione al client fuori dal lock
     if getattr(player, "conn", None):
         send_message(player.conn, make_currency_response(player.name, "MO", -price, approved=True, reason=f"Acquisto {item_name}"))
-        send_message(player.conn, make_item_approval_response(player.name, new_entry, placed_slot, approved=True, reason="Acquisto Shop"))
+        auth_slot_item = dict(sheet["inventory_grid"][placed_slot]) if placed_slot is not None and isinstance(sheet["inventory_grid"][placed_slot], dict) else new_entry
+        send_message(player.conn, make_item_approval_response(player.name, auth_slot_item, placed_slot, approved=True, reason="Acquisto Shop"))
 
     game_state._trigger_gui_update()
     broadcast(game_state, make_game_state(game_state.get_state_dict()))

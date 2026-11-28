@@ -3,7 +3,7 @@ from tkinter import ttk, simpledialog
 from common.messagebox import messagebox
 
 class ShopDialog(tk.Toplevel):
-    def __init__(self, parent, game_state, is_dm=False, network_or_server=None):
+    def __init__(self, parent, game_state, is_dm=False, network_or_server=None, get_gold_callback=None):
         super().__init__(parent)
         self.title("Negozi e Botteghe")
         self.minsize(500, 400)
@@ -16,9 +16,23 @@ class ShopDialog(tk.Toplevel):
         self.game_state = game_state
         self.is_dm = is_dm
         self.network = network_or_server
+        self.get_gold_callback = get_gold_callback
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.bind("<Escape>", lambda e: self._on_close())
         
         self.create_widgets()
         self.refresh_shops()
+
+    def _on_close(self):
+        try:
+            self.grab_release()
+        except Exception:
+            pass
+        try:
+            if self.winfo_exists():
+                self.destroy()
+        except Exception:
+            pass
         
     def create_widgets(self):
         main_frame = ttk.Frame(self, padding="10")
@@ -36,6 +50,9 @@ class ShopDialog(tk.Toplevel):
         if self.is_dm:
             ttk.Button(top_frame, text="➕ Nuovo Negozio", command=self.add_shop).pack(side=tk.LEFT, padx=5)
             ttk.Button(top_frame, text="➕ Aggiungi Oggetto", command=self.add_item).pack(side=tk.LEFT, padx=5)
+        else:
+            self.lbl_gold_badge = ttk.Label(top_frame, text="", font=("Helvetica", 10, "bold"), foreground="#D4AF37")
+            self.lbl_gold_badge.pack(side=tk.RIGHT, padx=(8, 0))
             
         list_frame = ttk.Frame(main_frame)
         list_frame.pack(fill=tk.BOTH, expand=True)
@@ -68,12 +85,25 @@ class ShopDialog(tk.Toplevel):
             return self.game_state.get("shops", {})
         return getattr(self.game_state, "shops", {})
 
-    def refresh_shops(self):
+    def _update_gold_badge(self):
+        if getattr(self, "lbl_gold_badge", None) and self.lbl_gold_badge.winfo_exists():
+            gold = 0
+            if callable(getattr(self, "get_gold_callback", None)):
+                try:
+                    gold = int(self.get_gold_callback() or 0)
+                except Exception:
+                    gold = 0
+            self.lbl_gold_badge.config(text=f"💰 {gold} MO")
+
+    def refresh_shops(self, new_game_state=None):
+        if new_game_state is not None:
+            self.game_state = new_game_state
         shops = self._get_shops()
         shop_names = list(shops.keys())
         self.shop_combo['values'] = shop_names
-        if shop_names and not self.shop_var.get():
+        if shop_names and (not self.shop_var.get() or self.shop_var.get() not in shop_names):
             self.shop_var.set(shop_names[0])
+        self._update_gold_badge()
         self.on_shop_selected()
             
     def on_shop_selected(self, event=None):

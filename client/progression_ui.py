@@ -79,8 +79,13 @@ class LevelUpDialog(tk.Toplevel):
     def __init__(self, master, character, update_callback):
         super().__init__(master)
         self.title(f"{_t('app_title')} • {_t('prog_title')}")
-        self.geometry("740x700")
-        self.minsize(660, 620)
+        self.minsize(640, 540)
+        try:
+            sw = self.winfo_screenwidth() or 1280
+            sh = self.winfo_screenheight() or 800
+            self.geometry(f"{min(740, max(640, sw - 40))}x{min(680, max(540, sh - 80))}")
+        except Exception:
+            self.geometry("720x620")
         apply_modern_window_style(self)
 
         self.character = character

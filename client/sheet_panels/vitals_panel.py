@@ -141,7 +141,12 @@ class VitalsPanel:
                     break
             update_dialog_ui()
 
+        rest_closed = {"done": False}
+
         def finish_rest():
+            if rest_closed["done"]:
+                return
+            rest_closed["done"] = True
             if not hasattr(sheet.character, "class_resources") or not isinstance(sheet.character.class_resources, dict):
                 sheet.character.class_resources = {}
             sheet.character.class_resources["second_wind"] = True
@@ -210,7 +215,32 @@ class VitalsPanel:
             if sheet.roll_callback:
                 chat_msg = f"[RIPOSO BREVE] {sheet.character.name} conclude il riposo breve. Dadi spesi: {len(spent_dice)}. PF recuperati: +{tot_healed} (PF attuali: {sheet.character.hp_current}/{sheet.character.hp_max}, Dadi rimasti: {sheet.character.hit_dice_current}/{sheet.character.hit_dice_total})."
                 sheet.roll_callback("0d0", chat_msg)
-            win.destroy()
+            try:
+                win.grab_release()
+            except Exception:
+                pass
+            try:
+                if win.winfo_exists():
+                    win.destroy()
+            except Exception:
+                pass
+
+        def cancel_or_finish():
+            if rest_closed["done"]:
+                return
+            if spent_dice:
+                finish_rest()
+                return
+            rest_closed["done"] = True
+            try:
+                win.grab_release()
+            except Exception:
+                pass
+            try:
+                if win.winfo_exists():
+                    win.destroy()
+            except Exception:
+                pass
 
         btn_row = tk.Frame(container, bg=BG_COLOR)
         btn_row.pack(fill=tk.X, pady=(4, 0))
@@ -267,8 +297,8 @@ class VitalsPanel:
 
         btn_finish = ttk.Button(btn_row, text=_t("sheet_short_rest_finish"), command=finish_rest)
         btn_finish.pack(side=tk.RIGHT)
-        win.protocol("WM_DELETE_WINDOW", finish_rest)
-        win.bind("<Escape>", lambda e: finish_rest())
+        win.protocol("WM_DELETE_WINDOW", cancel_or_finish)
+        win.bind("<Escape>", lambda e: cancel_or_finish())
 
     @staticmethod
     def long_rest(sheet):
