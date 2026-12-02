@@ -811,3 +811,20 @@ $env:DND_MOCK_AUDIO="1"; python tests/simulate_4player_campaign.py
 
 Tutte le suite di test passano con **0 errori**, garantendo l'affidabilità end-to-end su socket di rete, meccaniche di combattimento e rendering grafico.
 
+### 12.1 Test Automatici Desktop della GUI (`tests/gui/`)
+
+Per verificare la GUI desktop reale (mouse, tastiera e screenshot) sull'applicazione non modificata in directory temporanee isolate (senza alterare `client_data/`, `campaigns/` o `manuals/`), installa `requirements-gui-test.txt` ed esegui il runner dedicato:
+
+```powershell
+# Installa le dipendenze per i test GUI desktop (PyAutoGUI, Pillow, NumPy)
+python -m pip install -r requirements-gui-test.txt
+
+# Esegui tutti i 6 scenari GUI E2E + esplorazione automatica con report Markdown/JSON
+python -X utf8 -m tests.gui.runner --all --explore --steps 12
+
+# Verifica rapida unit + PoC live (< 12s)
+python -X utf8 -m unittest tests.test_gui_automation_framework -v
+```
+
+Consulta [GUI_TESTING.md](file:///c:/Users/gaian/Desktop/Projects/DndOmniCompanion/docs/GUI_TESTING.md) per dettagli su architettura, copertura scenari e percorso dei report (`tests/gui/reports/results/latest_report.md`).
+

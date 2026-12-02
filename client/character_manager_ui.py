@@ -18,7 +18,15 @@ from common.theme import (
     FONT_TITLE, FONT_HEADER, FONT_MAIN, FONT_BOLD, FONT_SMALL
 )
 from common.messagebox import messagebox
-from common.i18n import _t, get_language, register_language_listener, unregister_language_listener
+from common.i18n import (
+    _t,
+    ABILITIES_IT_TO_EN,
+    get_language,
+    register_language_listener,
+    translate_class,
+    translate_race,
+    unregister_language_listener,
+)
 from client.character_manager import CharacterManager, Character
 from client.character_creation_wizard import CharacterCreationWizard
 from client.character_sheet_ui import CharacterSheetUI, open_export_character_dialog
@@ -70,9 +78,15 @@ class CharacterManagerFrame(tk.Frame):
         self.read_only_select = read_only_select
         self.selected_character: Optional[Character] = self.manager.get_character_by_id(selected_char_id) if selected_char_id else None
         self.filtered_characters: list[Character] = []
+        self._search_debounce_job: Optional[str] = None
+        self._suppress_search_trace: bool = False
+        self._suppress_tree_select: bool = False
+        self._detail_mode: Optional[str] = None
+        self._detail_widgets: Optional[dict] = None
+        self._rendered_char_sig: Optional[tuple] = None
 
         self.search_var = tk.StringVar()
-        self.search_var.trace_add("write", lambda *_: self.apply_filter())
+        self.search_var.trace_add("write", self._on_search_var_changed)
 
         self.setup_ui()
         self.refresh_list()
@@ -87,6 +101,10 @@ class CharacterManagerFrame(tk.Frame):
 
     def _on_language_changed(self, lang_code):
         try:
+            self._detail_mode = None
+            self._detail_widgets = None
+            self._rendered_char_sig = None
+            self._refresh_static_labels()
             self.refresh_list()
             if self.selected_character:
                 self.render_character_details(self.selected_character)
@@ -95,7 +113,113 @@ class CharacterManagerFrame(tk.Frame):
         except Exception:
             pass
 
+    def _refresh_static_labels(self):
+        if hasattr(self, "hdr_title_lbl") and self.hdr_title_lbl.winfo_exists():
+            self.hdr_title_lbl.config(text=_t("char_manager_header"))
+        if hasattr(self, "hdr_desc_lbl") and self.hdr_desc_lbl.winfo_exists():
+            self.hdr_desc_lbl.config(text=_t("char_manager_desc"))
+        if hasattr(self, "tree") and self.tree.winfo_exists():
+            self.tree.heading("name", text=_t("char_manager_col_name"))
+            self.tree.heading(
+                "class_lvl",
+                text=f"{_t('sheet_char_class').replace(':', '')} & {_t('sheet_char_level').replace(':', '')}",
+            )
+            self.tree.heading("race", text=_t("char_manager_col_race"))
+            self.tree.heading("campaign", text=_t("char_manager_col_campaign"))
+        if hasattr(self, "btn_wizard") and self.btn_wizard.winfo_exists():
+            self.btn_wizard.config(text=_t("char_manager_btn_wizard"))
+        if hasattr(self, "btn_import") and self.btn_import.winfo_exists():
+            self.btn_import.config(text=_t("char_manager_btn_import"))
+        if hasattr(self, "btn_duplicate") and self.btn_duplicate.winfo_exists():
+            self.btn_duplicate.config(text=_t("char_manager_btn_duplicate"))
+        if hasattr(self, "btn_delete") and self.btn_delete.winfo_exists():
+            self.btn_delete.config(text=_t("char_manager_btn_delete"))
+
+    def _sync_tree_columns(self, event=None):
+        """Distribute Treeview column widths proportionally so Campaign stays readable without hiding other columns."""
+        try:
+            if not hasattr(self, "tree") or not self.tree.winfo_exists():
+                return
+            tw = int(getattr(event, "width", 0) or 0)
+            if tw > 200:
+                tw -= 4
+            elif self.tree.winfo_ismapped() and int(self.tree.winfo_width() or 0) > 200:
+                tw = int(self.tree.winfo_width()) - 4
+            else:
+                eff_w = 0
+                try:
+                    top = self.winfo_toplevel()
+                    geom = str(top.wm_geometry() or "")
+                    head = geom.split("+", 1)[0].split("-", 1)[0]
+                    if "x" in head:
+                        gw = int(head.split("x", 1)[0])
+                        if gw > 200:
+                            eff_w = gw
+                    if eff_w <= 200:
+                        eff_w = int(top.winfo_width() or 0)
+                except Exception:
+                    eff_w = 0
+                if eff_w <= 200:
+                    eff_w = 900
+                tw = max(410, ((eff_w - 44) // 2) - 20)
+
+            w_name = max(108, int(tw * 0.29))
+            w_cls = max(92, int(tw * 0.23))
+            w_race = max(68, int(tw * 0.16))
+            w_camp = max(115, tw - w_name - w_cls - w_race)
+            targets = {
+                "name": w_name,
+                "class_lvl": w_cls,
+                "race": w_race,
+                "campaign": w_camp,
+            }
+            for col_id, col_w in targets.items():
+                cur_w = int(self.tree.column(col_id, "width") or 0)
+                if abs(cur_w - col_w) > 2:
+                    self.tree.column(col_id, width=col_w)
+        except Exception:
+            pass
+
+    def _cancel_search_debounce(self):
+        if self._search_debounce_job is not None:
+            try:
+                self.after_cancel(self._search_debounce_job)
+            except Exception:
+                pass
+            self._search_debounce_job = None
+
+    def _on_search_var_changed(self, *_args):
+        if self._suppress_search_trace:
+            return
+        self._cancel_search_debounce()
+        try:
+            if self.winfo_exists():
+                self._search_debounce_job = self.after(130, self._run_debounced_filter)
+        except Exception:
+            pass
+
+    def _run_debounced_filter(self):
+        self._search_debounce_job = None
+        try:
+            if self.winfo_exists():
+                self.apply_filter()
+        except Exception:
+            pass
+
+    def clear_search(self):
+        self._cancel_search_debounce()
+        if not self.search_var.get():
+            self.apply_filter()
+            return
+        self._suppress_search_trace = True
+        try:
+            self.search_var.set("")
+        finally:
+            self._suppress_search_trace = False
+        self.apply_filter()
+
     def destroy(self):
+        self._cancel_search_debounce()
         try:
             unregister_language_listener(self._on_language_changed)
         except Exception:
@@ -135,21 +259,23 @@ class CharacterManagerFrame(tk.Frame):
         title_box = tk.Frame(hdr_frame, bg=SURFACE_COLOR)
         title_box.pack(side=tk.LEFT, fill=tk.X)
 
-        tk.Label(
+        self.hdr_title_lbl = tk.Label(
             title_box,
             text=_t("char_manager_header"),
             font=FONT_TITLE,
             bg=SURFACE_COLOR,
             fg=ACCENT_GOLD
-        ).pack(anchor="w")
+        )
+        self.hdr_title_lbl.pack(anchor="w")
 
-        tk.Label(
+        self.hdr_desc_lbl = tk.Label(
             title_box,
             text=_t("char_manager_desc"),
             font=FONT_SMALL,
             bg=SURFACE_COLOR,
             fg=TEXT_MUTED
-        ).pack(anchor="w")
+        )
+        self.hdr_desc_lbl.pack(anchor="w")
 
         # --- SEARCH & FILTER BAR ---
         filter_frame = tk.Frame(container, bg=SURFACE_COLOR, highlightbackground=BORDER_COLOR, highlightthickness=1, padx=8, pady=6)
@@ -158,13 +284,14 @@ class CharacterManagerFrame(tk.Frame):
         tk.Label(filter_frame, text="🔍", font=FONT_MAIN, bg=SURFACE_COLOR, fg=TEXT_MUTED).pack(side=tk.LEFT, padx=(2, 6))
         self.search_entry = ttk.Entry(filter_frame, textvariable=self.search_var, font=FONT_MAIN)
         self.search_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
+        self.search_entry.bind("<Return>", lambda _e: self.apply_filter())
 
         ttk.Button(
             filter_frame, 
             text="✖", 
             width=3, 
             style="Tool.TButton", 
-            command=lambda: self.search_var.set("")
+            command=self.clear_search
         ).pack(side=tk.LEFT)
 
         # --- MAIN SPLIT VIEW (2 COLONNE: LISTA & DETTAGLI) ---
@@ -184,15 +311,17 @@ class CharacterManagerFrame(tk.Frame):
 
         columns = ("name", "class_lvl", "race", "campaign")
         self.tree = ttk.Treeview(tree_container, columns=columns, show="headings", selectmode="browse")
-        self.tree.heading("name", text="Nome")
+        self.tree.heading("name", text=_t("char_manager_col_name"))
         self.tree.heading("class_lvl", text=f"{_t('sheet_char_class').replace(':', '')} & {_t('sheet_char_level').replace(':', '')}")
-        self.tree.heading("race", text="Razza")
-        self.tree.heading("campaign", text="Campagna")
+        self.tree.heading("race", text=_t("char_manager_col_race"))
+        self.tree.heading("campaign", text=_t("char_manager_col_campaign"))
 
-        self.tree.column("name", width=140, anchor="w")
-        self.tree.column("class_lvl", width=120, anchor="w")
-        self.tree.column("race", width=90, anchor="w")
-        self.tree.column("campaign", width=90, anchor="w")
+        self.tree.column("name", width=125, minwidth=105, stretch=True, anchor="w")
+        self.tree.column("class_lvl", width=100, minwidth=90, stretch=True, anchor="w")
+        self.tree.column("race", width=75, minwidth=65, stretch=True, anchor="w")
+        self.tree.column("campaign", width=130, minwidth=110, stretch=True, anchor="w")
+        self._sync_tree_columns()
+        self.tree.bind("<Configure>", self._sync_tree_columns)
 
         scrollbar = ttk.Scrollbar(tree_container, orient=tk.VERTICAL, command=self.tree.yview)
         self.tree.configure(yscrollcommand=scrollbar.set)
@@ -209,33 +338,37 @@ class CharacterManagerFrame(tk.Frame):
         btn_bar.columnconfigure(0, weight=1)
         btn_bar.columnconfigure(1, weight=1)
 
-        ttk.Button(
+        self.btn_wizard = ttk.Button(
             btn_bar, 
             text=_t("char_manager_btn_wizard"), 
             style="Gold.TButton", 
             command=self.create_wizard_character
-        ).grid(row=0, column=0, sticky="ew", padx=(0, 3), pady=(0, 4))
+        )
+        self.btn_wizard.grid(row=0, column=0, sticky="ew", padx=(0, 3), pady=(0, 4))
 
-        ttk.Button(
+        self.btn_import = ttk.Button(
             btn_bar, 
             text=_t("char_manager_btn_import"), 
             style="Info.TButton",
             command=self.import_character_json
-        ).grid(row=0, column=1, sticky="ew", padx=(3, 0), pady=(0, 4))
+        )
+        self.btn_import.grid(row=0, column=1, sticky="ew", padx=(3, 0), pady=(0, 4))
 
-        ttk.Button(
+        self.btn_duplicate = ttk.Button(
             btn_bar, 
             text=_t("char_manager_btn_duplicate"), 
             style="Dark.TButton",
             command=self.duplicate_selected_character
-        ).grid(row=1, column=0, sticky="ew", padx=(0, 3))
+        )
+        self.btn_duplicate.grid(row=1, column=0, sticky="ew", padx=(0, 3))
 
-        ttk.Button(
+        self.btn_delete = ttk.Button(
             btn_bar, 
             text=_t("char_manager_btn_delete"), 
             style="Danger.TButton", 
             command=self.delete_selected_character
-        ).grid(row=1, column=1, sticky="ew", padx=(3, 0))
+        )
+        self.btn_delete.grid(row=1, column=1, sticky="ew", padx=(3, 0))
 
         # === COLONNA DESTRA: DETTAGLI & ANTEPRIMA ===
         self.right_col = tk.Frame(split_frame, bg=SURFACE_COLOR, highlightbackground=BORDER_COLOR, highlightthickness=1, padx=14, pady=12)
@@ -256,44 +389,59 @@ class CharacterManagerFrame(tk.Frame):
         self.apply_filter()
 
     def apply_filter(self):
+        self._cancel_search_debounce()
         query = self.search_var.get().strip().lower()
-        self.tree.delete(*self.tree.get_children())
         self.filtered_characters = []
 
-        for c in self.manager.characters:
-            c_name = getattr(c, "name", "")
-            c_class = getattr(c, "char_class", "")
-            c_race = getattr(c, "race", "")
-            c_camp = getattr(c, "campaign", "")
-            search_blob = f"{c_name} {c_class} {c_race} {c_camp}".lower()
+        self._suppress_tree_select = True
+        try:
+            self.tree.delete(*self.tree.get_children())
+            for c in self.manager.characters:
+                c_name = getattr(c, "name", "")
+                c_class = getattr(c, "char_class", "")
+                c_race = getattr(c, "race", "")
+                c_camp = getattr(c, "campaign", "")
+                disp_cls = translate_class(c_class) if c_class else ""
+                disp_race = translate_race(c_race) if c_race else "-"
+                search_blob = f"{c_name} {c_class} {disp_cls} {c_race} {disp_race} {c_camp}".lower()
 
-            if not query or query in search_blob:
-                self.filtered_characters.append(c)
-                camp_display = c_camp if c_camp else "-"
-                self.tree.insert(
-                    "", 
-                    tk.END, 
-                    iid=c.id, 
-                    values=(c.name, f"{c.char_class} Lv.{c.level}", c.race or "-", camp_display)
-                )
+                if not query or query in search_blob:
+                    self.filtered_characters.append(c)
+                    camp_display = c_camp if c_camp else "-"
+                    self.tree.insert(
+                        "", 
+                        tk.END, 
+                        iid=c.id, 
+                        values=(c.name, f"{disp_cls} Lv.{c.level}", disp_race, camp_display)
+                    )
 
-        count = len(self.manager.characters)
-        self.count_lbl.config(text=_t("char_manager_count", count=count))
+            count = len(self.manager.characters)
+            self.count_lbl.config(text=_t("char_manager_count", count=count))
 
-        # Se c'è un personaggio selezionato precedentemente ancora valido, selezionalo
-        if self.selected_character and any(c.id == self.selected_character.id for c in self.filtered_characters):
-            self.tree.selection_set(self.selected_character.id)
-            self.render_character_details(self.selected_character)
-        elif self.filtered_characters:
-            first_id = self.filtered_characters[0].id
-            self.tree.selection_set(first_id)
-            self.selected_character = self.filtered_characters[0]
-            self.render_character_details(self.selected_character)
-        else:
-            self.selected_character = None
-            self.render_empty_details()
+            # Se c'è un personaggio selezionato precedentemente ancora valido, selezionalo
+            if self.selected_character and any(c.id == self.selected_character.id for c in self.filtered_characters):
+                self.tree.selection_set(self.selected_character.id)
+                self.render_character_details(self.selected_character)
+            elif self.filtered_characters:
+                first_id = self.filtered_characters[0].id
+                self.tree.selection_set(first_id)
+                self.selected_character = self.filtered_characters[0]
+                self.render_character_details(self.selected_character)
+            else:
+                self.selected_character = None
+                self.render_empty_details()
+
+            # Flush any programmatic <<TreeviewSelect>> virtual event before re-enabling handler
+            try:
+                self.update_idletasks()
+            except Exception:
+                pass
+        finally:
+            self._suppress_tree_select = False
 
     def on_selection_changed(self, event=None):
+        if self._suppress_tree_select:
+            return
         sel = self.tree.selection()
         if not sel:
             self.selected_character = None
@@ -308,8 +456,14 @@ class CharacterManagerFrame(tk.Frame):
             self.render_empty_details()
 
     def render_empty_details(self):
+        if self._detail_mode == "empty":
+            return
         for w in self.right_col.winfo_children():
             w.destroy()
+
+        self._detail_mode = "empty"
+        self._detail_widgets = None
+        self._rendered_char_sig = None
 
         placeholder = tk.Frame(self.right_col, bg=SURFACE_COLOR)
         placeholder.pack(fill=tk.BOTH, expand=True)
@@ -332,7 +486,43 @@ class CharacterManagerFrame(tk.Frame):
             justify="center"
         ).pack()
 
-    def render_character_details(self, char: Character):
+    def _char_signature(self, char: Character) -> tuple:
+        weapons_count = len(getattr(char, "weapons", []))
+        spells_count = len(getattr(char, "spellbook", []))
+        inv_count = sum(1 for it in getattr(char, "inventory_grid", []) if it) + len(getattr(char, "inventory", []))
+        attrs = tuple((k, char.attributes.get(k, 10)) for k in ("FOR", "DES", "COS", "INT", "SAG", "CAR"))
+        return (
+            get_language(),
+            getattr(char, "id", ""),
+            getattr(char, "name", ""),
+            getattr(char, "race", ""),
+            getattr(char, "char_class", ""),
+            getattr(char, "level", 1),
+            getattr(char, "campaign", ""),
+            getattr(char, "hp_current", 0),
+            getattr(char, "hp_max", 0),
+            getattr(char, "ac", 10),
+            getattr(char, "speed", 30),
+            getattr(char, "speed_unit", "ft"),
+            getattr(char, "initiative", 0),
+            attrs,
+            weapons_count,
+            spells_count,
+            inv_count,
+            getattr(char, "avatar_b64", ""),
+            bool(self.on_select_callback),
+            bool(self.read_only_select),
+            self.select_btn_text,
+        )
+
+    def _ensure_detail_widgets(self) -> dict:
+        if (
+            self._detail_mode == "character"
+            and self._detail_widgets is not None
+            and self._detail_widgets["scroll_canvas"].winfo_exists()
+        ):
+            return self._detail_widgets
+
         for w in self.right_col.winfo_children():
             w.destroy()
 
@@ -359,68 +549,32 @@ class CharacterManagerFrame(tk.Frame):
         top_box = tk.Frame(scroll_frame, bg=SURFACE_COLOR)
         top_box.pack(fill=tk.X, pady=(0, 8))
 
-        if getattr(char, "avatar_b64", ""):
-            from common.image_utils import render_avatar_on_canvas
-            card_canvas = tk.Canvas(top_box, width=48, height=48, bg=SURFACE_COLOR, highlightthickness=0)
-            card_canvas.pack(side=tk.LEFT, padx=(0, 10))
-            render_avatar_on_canvas(card_canvas, char.avatar_b64, char.name, size=48)
-        else:
-            icon = get_class_icon(char.char_class)
-            tk.Label(
-                top_box,
-                text=icon,
-                font=("Segoe UI", 26),
-                bg=SURFACE_COLOR,
-                fg=ACCENT_GOLD
-            ).pack(side=tk.LEFT, padx=(0, 10))
+        avatar_holder = tk.Frame(top_box, bg=SURFACE_COLOR)
+        avatar_holder.pack(side=tk.LEFT, padx=(0, 10))
+        avatar_canvas = tk.Canvas(avatar_holder, width=48, height=48, bg=SURFACE_COLOR, highlightthickness=0)
+        icon_lbl = tk.Label(avatar_holder, text="👤", font=("Segoe UI", 26), bg=SURFACE_COLOR, fg=ACCENT_GOLD)
 
         name_box = tk.Frame(top_box, bg=SURFACE_COLOR)
         name_box.pack(side=tk.LEFT, fill=tk.X, expand=True)
 
-        tk.Label(
-            name_box,
-            text=char.name,
-            font=FONT_HEADER,
-            bg=SURFACE_COLOR,
-            fg=ACCENT_GOLD
-        ).pack(anchor="w")
+        name_lbl = tk.Label(name_box, text="", font=FONT_HEADER, bg=SURFACE_COLOR, fg=ACCENT_GOLD)
+        name_lbl.pack(anchor="w")
+        sub_lbl = tk.Label(name_box, text="", font=FONT_SMALL, bg=SURFACE_COLOR, fg=TEXT_COLOR)
+        sub_lbl.pack(anchor="w")
+        camp_lbl = tk.Label(name_box, text="", font=FONT_SMALL, bg=SURFACE_COLOR, fg=TEXT_MUTED)
+        camp_lbl.pack(anchor="w")
 
-        sub_info = f"{char.race or 'Razza sconosciuta'} • {char.char_class or 'Avventuriero'} (Livello {char.level})"
-        tk.Label(
-            name_box,
-            text=sub_info,
-            font=FONT_SMALL,
-            bg=SURFACE_COLOR,
-            fg=TEXT_COLOR
-        ).pack(anchor="w")
-
-        camp_info = f"Campagna: {char.campaign}" if char.campaign else "Nessuna campagna assegnata"
-        tk.Label(
-            name_box,
-            text=camp_info,
-            font=FONT_SMALL,
-            bg=SURFACE_COLOR,
-            fg=TEXT_MUTED
-        ).pack(anchor="w")
-
-        # Linea divisoria
         tk.Frame(scroll_frame, bg=BORDER_COLOR, height=1).pack(fill=tk.X, pady=(4, 8))
 
         # Badge Rapidi Combattimento (HP, CA, Velocità, Iniziativa)
         badges_frame = tk.Frame(scroll_frame, bg=SURFACE_COLOR)
         badges_frame.pack(fill=tk.X, pady=(0, 8))
 
-        hp_text = f"❤️ HP: {char.hp_current}/{char.hp_max}"
-        ac_text = f"🛡️ CA: {char.ac}"
-        spd_text = f"👟 {char.speed} {getattr(char, 'speed_unit', 'ft')}"
-        init_mod = getattr(char, "initiative", 0)
-        init_sign = f"+{init_mod}" if init_mod >= 0 else str(init_mod)
-        init_text = f"⚡ Iniz: {init_sign}"
-
-        for txt, color in [(hp_text, ACCENT_GREEN), (ac_text, "#5C7CFA"), (spd_text, "#FAB005"), (init_text, "#FA5252")]:
-            tk.Label(
+        badge_lbls = {}
+        for key, color in [("hp", ACCENT_GREEN), ("ac", "#5C7CFA"), ("spd", "#FAB005"), ("init", "#FA5252")]:
+            lbl = tk.Label(
                 badges_frame,
-                text=txt,
+                text="",
                 font=FONT_BOLD,
                 bg=SURFACE_COLOR_ALT,
                 fg=color,
@@ -428,48 +582,32 @@ class CharacterManagerFrame(tk.Frame):
                 pady=3,
                 highlightbackground=BORDER_COLOR,
                 highlightthickness=1
-            ).pack(side=tk.LEFT, padx=(0, 4), expand=True, fill=tk.X)
+            )
+            lbl.pack(side=tk.LEFT, padx=(0, 4), expand=True, fill=tk.X)
+            badge_lbls[key] = lbl
 
         # Griglia 6 Caratteristiche
         attr_container = tk.LabelFrame(scroll_frame, text=_t("sheet_attributes"), bg=SURFACE_COLOR, fg=TEXT_MUTED, font=FONT_SMALL, padx=8, pady=6)
         attr_container.pack(fill=tk.X, pady=(0, 8))
 
-        attr_keys = ["FOR", "DES", "COS", "INT", "SAG", "CAR"]
-        for idx, k in enumerate(attr_keys):
-            score = char.attributes.get(k, 10)
-            try:
-                val = int(score)
-                mod = (val - 10) // 2
-                mod_str = f"+{mod}" if mod >= 0 else str(mod)
-            except Exception:
-                val = 10
-                mod_str = "+0"
-
+        attr_val_lbls = {}
+        for idx, k in enumerate(["FOR", "DES", "COS", "INT", "SAG", "CAR"]):
             col = idx % 3
             row = idx // 3
-
             cell = tk.Frame(attr_container, bg=SURFACE_COLOR_ALT, highlightbackground=BORDER_COLOR, highlightthickness=1, padx=4, pady=3)
             cell.grid(row=row, column=col, sticky="nsew", padx=3, pady=3)
             attr_container.columnconfigure(col, weight=1)
-
-            tk.Label(cell, text=k, font=FONT_SMALL, bg=SURFACE_COLOR_ALT, fg=TEXT_MUTED).pack()
-            tk.Label(cell, text=f"{val} ({mod_str})", font=FONT_BOLD, bg=SURFACE_COLOR_ALT, fg=TEXT_COLOR).pack()
+            disp_k = ABILITIES_IT_TO_EN.get(k, k) if get_language() == "en" else k
+            tk.Label(cell, text=disp_k, font=FONT_SMALL, bg=SURFACE_COLOR_ALT, fg=TEXT_MUTED).pack()
+            v_lbl = tk.Label(cell, text="", font=FONT_BOLD, bg=SURFACE_COLOR_ALT, fg=TEXT_COLOR)
+            v_lbl.pack()
+            attr_val_lbls[k] = v_lbl
 
         # Sommario Inventario, Armi & Grimorio
         summary_frame = tk.Frame(scroll_frame, bg=SURFACE_COLOR)
         summary_frame.pack(fill=tk.X, pady=(0, 12))
-
-        weapons_count = len(getattr(char, "weapons", []))
-        spells_count = len(getattr(char, "spellbook", []))
-        inv_count = sum(1 for it in getattr(char, "inventory_grid", []) if it) + len(getattr(char, "inventory", []))
-
-        tk.Label(
-            summary_frame,
-            text=f"⚔️ {weapons_count} Armi  •  📜 {spells_count} Incantesimi  •  🎒 {inv_count} Oggetti",
-            font=FONT_SMALL,
-            bg=SURFACE_COLOR,
-            fg=TEXT_MUTED
-        ).pack(anchor="w")
+        summary_lbl = tk.Label(summary_frame, text="", font=FONT_SMALL, bg=SURFACE_COLOR, fg=TEXT_MUTED)
+        summary_lbl.pack(anchor="w")
 
         # --- TASTI DI AZIONE SCHEDA ---
         actions_box = tk.Frame(scroll_frame, bg=SURFACE_COLOR)
@@ -510,6 +648,87 @@ class CharacterManagerFrame(tk.Frame):
                     style="Primary.TButton",
                     command=self.confirm_selection
                 ).pack(fill=tk.X)
+
+        self._detail_mode = "character"
+        self._detail_widgets = {
+            "scroll_canvas": scroll_canvas,
+            "scroll_frame": scroll_frame,
+            "avatar_canvas": avatar_canvas,
+            "icon_lbl": icon_lbl,
+            "avatar_mode": None,
+            "name_lbl": name_lbl,
+            "sub_lbl": sub_lbl,
+            "camp_lbl": camp_lbl,
+            "badge_lbls": badge_lbls,
+            "attr_val_lbls": attr_val_lbls,
+            "summary_lbl": summary_lbl,
+        }
+        return self._detail_widgets
+
+    def render_character_details(self, char: Character):
+        sig = self._char_signature(char)
+        widgets = self._ensure_detail_widgets()
+        if self._rendered_char_sig == sig:
+            return
+
+        avatar_b64 = getattr(char, "avatar_b64", "")
+        avatar_canvas = widgets["avatar_canvas"]
+        icon_lbl = widgets["icon_lbl"]
+        if avatar_b64:
+            if widgets["avatar_mode"] != "avatar":
+                icon_lbl.pack_forget()
+                avatar_canvas.pack()
+                widgets["avatar_mode"] = "avatar"
+            from common.image_utils import render_avatar_on_canvas
+            render_avatar_on_canvas(avatar_canvas, avatar_b64, char.name, size=48)
+        else:
+            if widgets["avatar_mode"] != "icon":
+                avatar_canvas.pack_forget()
+                icon_lbl.pack()
+                widgets["avatar_mode"] = "icon"
+            icon_lbl.config(text=get_class_icon(char.char_class))
+
+        disp_race = translate_race(char.race) if getattr(char, "race", "") else _t("char_manager_unknown_race")
+        disp_cls = translate_class(char.char_class) if getattr(char, "char_class", "") else _t("char_manager_default_class")
+        widgets["name_lbl"].config(text=char.name)
+        widgets["sub_lbl"].config(text=f"{disp_race} • {disp_cls} ({_t('char_manager_level_word')} {char.level})")
+        widgets["camp_lbl"].config(
+            text=f"{_t('char_manager_campaign_prefix')}: {char.campaign}" if char.campaign else _t("char_manager_no_campaign")
+        )
+
+        init_mod = getattr(char, "initiative", 0)
+        init_sign = f"+{init_mod}" if init_mod >= 0 else str(init_mod)
+        badges = widgets["badge_lbls"]
+        badges["hp"].config(text=f"❤️ HP: {char.hp_current}/{char.hp_max}")
+        badges["ac"].config(text=f"🛡️ {_t('char_manager_ac_short')}: {char.ac}")
+        badges["spd"].config(text=f"👟 {char.speed} {getattr(char, 'speed_unit', 'ft')}")
+        badges["init"].config(text=f"⚡ {_t('char_manager_init_short')}: {init_sign}")
+
+        attr_val_lbls = widgets["attr_val_lbls"]
+        for k, v_lbl in attr_val_lbls.items():
+            score = char.attributes.get(k, 10)
+            try:
+                val = int(score)
+                mod = (val - 10) // 2
+                mod_str = f"+{mod}" if mod >= 0 else str(mod)
+            except Exception:
+                val = 10
+                mod_str = "+0"
+            v_lbl.config(text=f"{val} ({mod_str})")
+
+        weapons_count = len(getattr(char, "weapons", []))
+        spells_count = len(getattr(char, "spellbook", []))
+        inv_count = sum(1 for it in getattr(char, "inventory_grid", []) if it) + len(getattr(char, "inventory", []))
+        widgets["summary_lbl"].config(
+            text=_t("char_manager_summary_counts", weapons=weapons_count, spells=spells_count, items=inv_count)
+        )
+
+        self._rendered_char_sig = sig
+        try:
+            widgets["scroll_canvas"].configure(scrollregion=widgets["scroll_canvas"].bbox("all"))
+            self.right_col.update_idletasks()
+        except Exception:
+            pass
 
     def open_selected_sheet(self):
         """Apre la Scheda Personaggio completa (offline) per visualizzare o modificare tutti i dati."""
@@ -666,7 +885,7 @@ class CharacterManagerDialog(tk.Toplevel):
         read_only_select: bool = False
     ):
         super().__init__(master)
-        self.title(_t("char_manager_title"))
+        self.title(f"{_t('app_title')} • {_t('char_manager_title')}")
         self.minsize(860, 560)
         self.transient(master)
         self.grab_set()

@@ -128,6 +128,10 @@ def start_app():
         root.minsize(860, 560)
         root.geometry("900x620")
         root.title(f"{_t('app_title')} • {_t('char_manager_title')}")
+        try:
+            root.update_idletasks()
+        except tk.TclError:
+            pass
         
         from client.character_manager import CharacterManager
         from client.character_manager_ui import CharacterManagerFrame
@@ -150,6 +154,10 @@ def start_app():
         root.minsize(760, 700)
         root.geometry("820x760")
         root.title(f"{_t('app_title')} • {_t('wizard_window_title')}")
+        try:
+            root.update_idletasks()
+        except tk.TclError:
+            pass
         
         from client.character_manager import CharacterManager
         from client.character_creation_wizard import CharacterCreationWizardFrame

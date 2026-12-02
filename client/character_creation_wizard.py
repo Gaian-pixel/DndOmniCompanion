@@ -95,34 +95,47 @@ class CharacterCreationWizardFrame(ttk.Frame):
             self.build_step_narrative
         ]
         
-        # Barra Superiore Stepper Visuale (5 Passi Guidati)
-        self.stepper_bar = tk.Frame(self, bg=SURFACE_COLOR, highlightbackground=BORDER_COLOR, highlightthickness=1, padx=12, pady=8)
+        # Barra Superiore Stepper Visuale (5 Passi Guidati Responsivi)
+        self.stepper_bar = tk.Frame(self, bg=SURFACE_COLOR, highlightbackground=BORDER_COLOR, highlightthickness=1, padx=8, pady=6)
         self.stepper_bar.pack(fill=tk.X, side=tk.TOP, padx=12, pady=(10, 0))
 
         if self.on_close_callback:
             back_txt = _t(self.back_btn_key) if self.back_btn_key else _t("btn_back_to_menu", default="← Menu")
             self.cancel_btn = ttk.Button(self.stepper_bar, text=back_txt, command=self.close_wizard, style="Dark.TButton")
-            self.cancel_btn.pack(side=tk.LEFT, padx=(0, 10))
-            tk.Frame(self.stepper_bar, bg=BORDER_COLOR, width=1).pack(side=tk.LEFT, fill=tk.Y, padx=(0, 10), pady=2)
+            self.cancel_btn.pack(side=tk.LEFT, padx=(0, 8))
+            tk.Frame(self.stepper_bar, bg=BORDER_COLOR, width=1).pack(side=tk.LEFT, fill=tk.Y, padx=(0, 8), pady=2)
 
         self.step_pills_frame = tk.Frame(self.stepper_bar, bg=SURFACE_COLOR)
         self.step_pills_frame.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self.step_pills_frame.rowconfigure(0, weight=1)
         self.step_pill_labels = []
-        step_titles = [f"① {_t('wizard_step1_title').split(': ')[-1]}", f"② {_t('wizard_step2_title').split(': ')[-1]}", f"③ {_t('wizard_step3_title').split(': ')[-1]}", f"④ {_t('wizard_step4_title').split(': ')[-1]}", f"⑤ {_t('wizard_step5_title').split(': ')[-1]}"]
+        step_titles = [
+            f"① {_t('wizard_step1_title').split(': ')[-1]}",
+            f"② {_t('wizard_step2_title').split(': ')[-1]}",
+            f"③ {_t('wizard_step3_title').split(': ')[-1]}",
+            f"④ {_t('wizard_step4_title').split(': ')[-1]}",
+            f"⑤ {_t('wizard_step5_title').split(': ')[-1]}",
+        ]
         for idx, s_title in enumerate(step_titles):
+            self.step_pills_frame.columnconfigure(idx, weight=1, uniform="wizard_step_pill")
             lbl = tk.Label(
                 self.step_pills_frame,
                 text=s_title,
                 font=FONT_BADGE,
                 bg=SURFACE_COLOR_ALT,
                 fg=TEXT_MUTED,
-                padx=8,
+                padx=4,
                 pady=4,
+                justify=tk.CENTER,
+                wraplength=112,
                 highlightbackground=BORDER_COLOR,
-                highlightthickness=1
+                highlightthickness=1,
             )
-            lbl.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
+            lbl.grid(row=0, column=idx, sticky="nsew", padx=2)
             self.step_pill_labels.append(lbl)
+        self._sync_stepper_pills_layout()
+        self.stepper_bar.bind("<Configure>", self._sync_stepper_pills_layout)
+        self.step_pills_frame.bind("<Configure>", self._sync_stepper_pills_layout)
 
         self.container = ttk.Frame(self, padding=14)
         self.container.pack(fill=tk.BOTH, expand=True)
@@ -169,7 +182,90 @@ class CharacterCreationWizardFrame(ttk.Frame):
                     self.next_btn.config(text=_t("wizard_btn_finish"))
                 else:
                     self.next_btn.config(text=_t("wizard_btn_next"))
+            self._sync_stepper_pills_layout()
             self.show_step()
+        except Exception:
+            pass
+
+    @staticmethod
+    def _resolve_effective_window_width_for(widget, default_w: int = 820) -> int:
+        """Resolve intended/active width without trusting stale pre-geometry Toplevel measurements."""
+        try:
+            if widget is not None and widget.winfo_exists():
+                if widget.winfo_ismapped():
+                    ww = int(widget.winfo_width() or 0)
+                    if ww > 200:
+                        return ww
+                top = widget.winfo_toplevel()
+                geom = str(top.wm_geometry() or "")
+                head = geom.split("+", 1)[0].split("-", 1)[0]
+                if "x" in head:
+                    gw = int(head.split("x", 1)[0])
+                    if gw > 200:
+                        return gw
+                if top.winfo_ismapped():
+                    tw = int(top.winfo_width() or 0)
+                    if tw > 200:
+                        return tw
+                tw = int(top.winfo_width() or 0)
+                if tw > 200:
+                    return tw
+        except Exception:
+            pass
+        return int(default_w)
+
+    def _compute_stepper_pills_width(self, event_width: int = 0) -> int:
+        """Compute bounded width available for the 5 stepper pills before or after mapping."""
+        bar_inner = 0
+        if hasattr(self, "stepper_bar") and self.stepper_bar.winfo_exists():
+            if self.stepper_bar.winfo_ismapped():
+                bw = int(self.stepper_bar.winfo_width() or 0)
+                if bw > 120:
+                    bar_inner = bw - 18
+        if bar_inner <= 120:
+            bar_inner = self._resolve_effective_window_width_for(self, 820) - 42
+
+        cancel_w = 0
+        if hasattr(self, "cancel_btn") and self.cancel_btn.winfo_exists():
+            req_c = int(self.cancel_btn.winfo_reqwidth() or 0)
+            if req_c <= 20:
+                req_c = 108
+            cancel_w = req_c + 18
+
+        bar_avail = max(360, bar_inner - cancel_w)
+        if event_width > 50:
+            return min(event_width, bar_avail)
+        if hasattr(self, "step_pills_frame") and self.step_pills_frame.winfo_exists() and self.step_pills_frame.winfo_ismapped():
+            mapped_fw = int(self.step_pills_frame.winfo_width() or 0)
+            if mapped_fw > 50:
+                return min(mapped_fw, bar_avail)
+        return bar_avail
+
+    def _sync_stepper_pills_layout(self, event=None):
+        """Adapt stepper pill wraplength and font size dynamically to avoid horizontal clipping."""
+        try:
+            if not hasattr(self, "step_pills_frame") or not self.step_pills_frame.winfo_exists():
+                return
+            pills = getattr(self, "step_pill_labels", None)
+            if not pills:
+                return
+            ev_widget = getattr(event, "widget", None)
+            ev_w = int(getattr(event, "width", 0) or 0) if ev_widget is self.step_pills_frame else 0
+            fw = self._compute_stepper_pills_width(event_width=ev_w)
+            n = max(1, len(pills))
+            col_w = max(90, (fw // n) - 4)
+            is_compact = col_w < 138
+            pill_font = ("Segoe UI", 8, "bold") if is_compact else FONT_BADGE
+            target_wrap = max(80, col_w - 14)
+            want_sig = "8 bold" if is_compact else "9 bold"
+            for pill in pills:
+                try:
+                    cur_wrap = int(pill.cget("wraplength") or 0)
+                except Exception:
+                    cur_wrap = 0
+                cur_font = str(pill.cget("font") or "")
+                if abs(cur_wrap - target_wrap) > 2 or want_sig not in cur_font:
+                    pill.configure(wraplength=target_wrap, font=pill_font)
         except Exception:
             pass
 
@@ -197,6 +293,76 @@ class CharacterCreationWizardFrame(ttk.Frame):
         except Exception:
             pass
         super().destroy()
+
+    @staticmethod
+    def _sync_two_col_stats_wraplengths(
+        stats_frame,
+        half_pairs,
+        full_pairs=(),
+        extra_labels=(),
+        indented_labels=(),
+        fallback_w: int = 740,
+    ):
+        """Dynamically adjust value-label wraplengths from actual or pending card geometry to prevent clipping."""
+        try:
+            if not stats_frame.winfo_exists():
+                return
+            sf_w = int(stats_frame.winfo_width() or 0) if stats_frame.winfo_ismapped() else 0
+            if sf_w <= 100:
+                eff_w = CharacterCreationWizardFrame._resolve_effective_window_width_for(stats_frame, 820)
+                sf_w = max(480, eff_w - 78)
+            if sf_w <= 20:
+                sf_w = int(fallback_w)
+
+            half_w = max(180, (sf_w // 2) - 16)
+            full_w = max(360, sf_w - 16)
+            for pairs, col_avail in ((half_pairs, half_w), (full_pairs, full_w)):
+                for k_lbl, v_lbl in pairs:
+                    if not k_lbl.winfo_exists() or not v_lbl.winfo_exists():
+                        continue
+                    kw = int(k_lbl.winfo_reqwidth() or 0)
+                    target_wrap = max(96, col_avail - kw - 14)
+                    try:
+                        cur = int(v_lbl.cget("wraplength") or 0)
+                    except Exception:
+                        cur = 0
+                    if abs(cur - target_wrap) > 2:
+                        v_lbl.configure(wraplength=target_wrap)
+
+            body_wrap = max(360, sf_w - 24)
+            for lbl in extra_labels:
+                if not lbl.winfo_exists():
+                    continue
+                try:
+                    cur = int(lbl.cget("wraplength") or 0)
+                except Exception:
+                    cur = 0
+                if abs(cur - body_wrap) > 4:
+                    lbl.configure(wraplength=body_wrap)
+
+            indent_wrap = max(340, sf_w - 40)
+            for lbl in indented_labels:
+                if not lbl.winfo_exists():
+                    continue
+                try:
+                    cur = int(lbl.cget("wraplength") or 0)
+                except Exception:
+                    cur = 0
+                if abs(cur - indent_wrap) > 4:
+                    lbl.configure(wraplength=indent_wrap)
+        except Exception:
+            pass
+
+    @staticmethod
+    def _localize_race_size_word(raw_size: str) -> str:
+        """Translate leading D&D 5e creature size category ('Media'/'Piccola') for display."""
+        tok = str(raw_size or "Media").split()[0].strip()
+        low = tok.lower()
+        if low.startswith("piccol") or low == "small":
+            return _t("wizard_size_small")
+        if low.startswith("medi") or low == "medium":
+            return _t("wizard_size_medium")
+        return tok
 
     def _unbind_scroll_mousewheel(self):
         mw = getattr(self, "_scroll_mousewheel_canvas", None)
@@ -232,6 +398,13 @@ class CharacterCreationWizardFrame(ttk.Frame):
             scrollbar = ttk.Scrollbar(self.container, orient="vertical", command=canvas.yview)
             scroll_frame = ttk.Frame(canvas)
             canvas_window = canvas.create_window((0, 0), window=scroll_frame, anchor="nw")
+            cont_w = (
+                int(self.container.winfo_width() or 0)
+                if self.container.winfo_ismapped() and int(self.container.winfo_width() or 0) > 200
+                else self._resolve_effective_window_width_for(self, 820) - 28
+            )
+            init_cw = max(480, cont_w - 18)
+            canvas.itemconfig(canvas_window, width=init_cw)
 
             def _sync_scroll_geometry(event=None):
                 if not canvas.winfo_exists() or not scroll_frame.winfo_exists():
@@ -278,6 +451,11 @@ class CharacterCreationWizardFrame(ttk.Frame):
             self.next_btn.config(text=_t("wizard_btn_finish"))
         else:
             self.next_btn.config(text=_t("wizard_btn_next"))
+        if self.winfo_ismapped():
+            try:
+                self.update_idletasks()
+            except Exception:
+                pass
 
     def _save_current_step_data(self):
         if self.current_step == 2:
@@ -773,13 +951,14 @@ class CharacterCreationWizardFrame(ttk.Frame):
         header_frame.pack(fill=tk.X, pady=(0, 6))
         
         ttk.Label(header_frame, text=_t("wizard_step1_title"), style="Title.TLabel").pack(anchor="center")
-        ttk.Label(
+        step1_desc_lbl = ttk.Label(
             header_frame,
             text=_t("wizard_step1_desc"),
             style="Muted.TLabel",
             justify=tk.CENTER,
             wraplength=640
-        ).pack(anchor="center", pady=(2, 0))
+        )
+        step1_desc_lbl.pack(anchor="center", pady=(2, 0))
 
         # Barra di selezione razza con pulsanti rapido precedente/successivo e tabella comparativa
         sel_frame = ttk.Frame(parent, style="Surface.TFrame", padding=(10, 8))
@@ -867,7 +1046,7 @@ class CharacterCreationWizardFrame(ttk.Frame):
 
         tasha_chk = ttk.Checkbutton(
             tasha_frame,
-            text="✨ Origini Personalizzate (TCE)",
+            text=_t("wizard_tasha_custom_origins"),
             variable=self.tasha_origin_var,
         )
         tasha_chk.pack(side=tk.LEFT, padx=(0, 8))
@@ -875,7 +1054,7 @@ class CharacterCreationWizardFrame(ttk.Frame):
         tasha_cb1 = ttk.Combobox(tasha_frame, textvariable=self.tasha_s1_var, values=ATTRIBUTES, state="readonly", width=5)
         tasha_cb2 = ttk.Combobox(tasha_frame, textvariable=self.tasha_s2_var, values=ATTRIBUTES, state="readonly", width=5)
         tasha_cb3 = ttk.Combobox(tasha_frame, textvariable=self.tasha_s3_var, values=ATTRIBUTES, state="readonly", width=5)
-        tasha_swap_lbl = ttk.Label(tasha_frame, text="Scambio comp.:", font=("Segoe UI", 8), style="Surface.TLabel")
+        tasha_swap_lbl = ttk.Label(tasha_frame, text=_t("wizard_tasha_prof_swap"), font=("Segoe UI", 8), style="Surface.TLabel")
         tasha_swap_ent = ttk.Entry(tasha_frame, textvariable=self.tasha_prof_swap_var, width=16)
 
         def _sync_tasha_state(*_a):
@@ -926,43 +1105,48 @@ class CharacterCreationWizardFrame(ttk.Frame):
         # Griglia Quick Stats
         stats_frame = ttk.Frame(card, style="Surface.TFrame")
         stats_frame.pack(fill=tk.X, pady=(2, 8))
-        stats_frame.columnconfigure(0, weight=1)
-        stats_frame.columnconfigure(1, weight=1)
+        stats_frame.columnconfigure(0, weight=1, uniform="race_stats_col")
+        stats_frame.columnconfigure(1, weight=1, uniform="race_stats_col")
         
         # Cella 1: Bonus Caratteristiche
         cell_bon = ttk.Frame(stats_frame, style="Surface.TFrame")
-        cell_bon.grid(row=0, column=0, sticky="w", padx=6, pady=3)
-        ttk.Label(cell_bon, text=_t("wizard_stat_bonus"), font=("Segoe UI", 9, "bold"), foreground=ACCENT_GOLD, style="Surface.TLabel").pack(side=tk.LEFT)
-        bon_val_lbl = ttk.Label(cell_bon, text="", font=("Segoe UI", 9, "bold"), foreground="#51CF66", style="Surface.TLabel")
-        bon_val_lbl.pack(side=tk.LEFT, padx=4)
+        cell_bon.grid(row=0, column=0, sticky="ew", padx=6, pady=3)
+        bon_key_lbl = ttk.Label(cell_bon, text=f"{_t('wizard_stat_bonus').rstrip(':')}:", font=("Segoe UI", 9, "bold"), foreground=ACCENT_GOLD, style="Surface.TLabel")
+        bon_key_lbl.pack(side=tk.LEFT, anchor="nw")
+        bon_val_lbl = ttk.Label(cell_bon, text="", font=("Segoe UI", 9, "bold"), foreground="#51CF66", wraplength=190, justify=tk.LEFT, style="Surface.TLabel")
+        bon_val_lbl.pack(side=tk.LEFT, anchor="nw", padx=4)
         
         # Cella 2: Velocità & Taglia
         cell_speed = ttk.Frame(stats_frame, style="Surface.TFrame")
-        cell_speed.grid(row=0, column=1, sticky="w", padx=6, pady=3)
-        ttk.Label(cell_speed, text=_t("wizard_lbl_speed_size"), font=("Segoe UI", 9, "bold"), foreground=ACCENT_GOLD, style="Surface.TLabel").pack(side=tk.LEFT)
-        speed_val_lbl = ttk.Label(cell_speed, text="", font=("Segoe UI", 9), style="Surface.TLabel")
-        speed_val_lbl.pack(side=tk.LEFT, padx=4)
+        cell_speed.grid(row=0, column=1, sticky="ew", padx=6, pady=3)
+        speed_key_lbl = ttk.Label(cell_speed, text=_t("wizard_lbl_speed_size"), font=("Segoe UI", 9, "bold"), foreground=ACCENT_GOLD, style="Surface.TLabel")
+        speed_key_lbl.pack(side=tk.LEFT, anchor="nw")
+        speed_val_lbl = ttk.Label(cell_speed, text="", font=("Segoe UI", 9), wraplength=190, justify=tk.LEFT, style="Surface.TLabel")
+        speed_val_lbl.pack(side=tk.LEFT, anchor="nw", padx=4)
         
         # Cella 3: Sensi Speciali
         cell_vis = ttk.Frame(stats_frame, style="Surface.TFrame")
-        cell_vis.grid(row=1, column=0, sticky="w", padx=6, pady=3)
-        ttk.Label(cell_vis, text=_t("wizard_senses"), font=("Segoe UI", 9, "bold"), foreground=ACCENT_GOLD, style="Surface.TLabel").pack(side=tk.LEFT)
-        vis_val_lbl = ttk.Label(cell_vis, text="", font=("Segoe UI", 9), style="Surface.TLabel")
-        vis_val_lbl.pack(side=tk.LEFT, padx=4)
+        cell_vis.grid(row=1, column=0, sticky="ew", padx=6, pady=3)
+        vis_key_lbl = ttk.Label(cell_vis, text=_t("wizard_senses"), font=("Segoe UI", 9, "bold"), foreground=ACCENT_GOLD, style="Surface.TLabel")
+        vis_key_lbl.pack(side=tk.LEFT, anchor="nw")
+        vis_val_lbl = ttk.Label(cell_vis, text="", font=("Segoe UI", 9), wraplength=190, justify=tk.LEFT, style="Surface.TLabel")
+        vis_val_lbl.pack(side=tk.LEFT, anchor="nw", padx=4)
         
         # Cella 4: Linguaggi
         cell_lang = ttk.Frame(stats_frame, style="Surface.TFrame")
-        cell_lang.grid(row=1, column=1, sticky="w", padx=6, pady=3)
-        ttk.Label(cell_lang, text=_t("wizard_languages"), font=("Segoe UI", 9, "bold"), foreground=ACCENT_GOLD, style="Surface.TLabel").pack(side=tk.LEFT)
-        lang_val_lbl = ttk.Label(cell_lang, text="", font=("Segoe UI", 9), wraplength=300, justify=tk.LEFT, style="Surface.TLabel")
-        lang_val_lbl.pack(side=tk.LEFT, padx=4)
+        cell_lang.grid(row=1, column=1, sticky="ew", padx=6, pady=3)
+        lang_key_lbl = ttk.Label(cell_lang, text=_t("wizard_languages"), font=("Segoe UI", 9, "bold"), foreground=ACCENT_GOLD, style="Surface.TLabel")
+        lang_key_lbl.pack(side=tk.LEFT, anchor="nw")
+        lang_val_lbl = ttk.Label(cell_lang, text="", font=("Segoe UI", 9), wraplength=190, justify=tk.LEFT, style="Surface.TLabel")
+        lang_val_lbl.pack(side=tk.LEFT, anchor="nw", padx=4)
 
         # Cella 5: Resistenze & Difese
         cell_res = ttk.Frame(stats_frame, style="Surface.TFrame")
-        cell_res.grid(row=2, column=0, columnspan=2, sticky="w", padx=6, pady=3)
-        ttk.Label(cell_res, text=_t("wizard_resistances_defenses"), font=("Segoe UI", 9, "bold"), foreground=ACCENT_GOLD, style="Surface.TLabel").pack(side=tk.LEFT)
-        res_val_lbl = ttk.Label(cell_res, text="", font=("Segoe UI", 9, "bold"), foreground="#4DABF7", wraplength=480, justify=tk.LEFT, style="Surface.TLabel")
-        res_val_lbl.pack(side=tk.LEFT, padx=4)
+        cell_res.grid(row=2, column=0, columnspan=2, sticky="ew", padx=6, pady=3)
+        res_key_lbl = ttk.Label(cell_res, text=_t("wizard_resistances_defenses"), font=("Segoe UI", 9, "bold"), foreground=ACCENT_GOLD, style="Surface.TLabel")
+        res_key_lbl.pack(side=tk.LEFT, anchor="nw")
+        res_val_lbl = ttk.Label(cell_res, text="", font=("Segoe UI", 9, "bold"), foreground="#4DABF7", wraplength=440, justify=tk.LEFT, style="Surface.TLabel")
+        res_val_lbl.pack(side=tk.LEFT, anchor="nw", padx=4)
 
         ttk.Separator(card, orient="horizontal").pack(fill=tk.X, pady=6)
 
@@ -1001,6 +1185,25 @@ class CharacterCreationWizardFrame(ttk.Frame):
         lifespan_lbl = ttk.Label(lifespan_box, text="", font=("Segoe UI", 9), style="Surface.TLabel")
         lifespan_lbl.pack(side=tk.LEFT, padx=6)
         
+        trait_desc_lbls = []
+
+        def _sync_race_wraplengths(_event=None):
+            self._sync_two_col_stats_wraplengths(
+                stats_frame,
+                half_pairs=[
+                    (bon_key_lbl, bon_val_lbl),
+                    (speed_key_lbl, speed_val_lbl),
+                    (vis_key_lbl, vis_val_lbl),
+                    (lang_key_lbl, lang_val_lbl),
+                ],
+                full_pairs=[(res_key_lbl, res_val_lbl)],
+                extra_labels=(step1_desc_lbl, tagline_lbl, overview_lbl, subraces_lbl),
+                indented_labels=(synergy_lbl, *trait_desc_lbls),
+            )
+
+        stats_frame.bind("<Configure>", _sync_race_wraplengths)
+        card.bind("<Configure>", _sync_race_wraplengths)
+
         def update_desc(*args):
             raw_r = self.race_var.get()
             r = translate_race(raw_r, "it")
@@ -1027,11 +1230,12 @@ class CharacterCreationWizardFrame(ttk.Frame):
                 else:
                     self.subrace_var.set("")
                     sub_sel_frame.pack_forget()
-                name_lbl.config(text=f"{_t('lbl_race', default='Razza')}: {translate_race(r)}")
-                size_badge_lbl.config(text=f"🏃 {info.get('speed', 30)} ft | {info.get('size', 'Media').split()[0]}")
+                size_word = self._localize_race_size_word(info.get("size", "Media"))
+                name_lbl.config(text=f"{_t('lbl_race', default='Razza').rstrip(':')}: {translate_race(r)}")
+                size_badge_lbl.config(text=f"🏃 {info.get('speed', 30)} ft | {size_word}")
                 tagline_lbl.config(text=f'"{info.get("tagline", "")}"')
                 bon_val_lbl.config(text=info.get("bonuses_display", ""))
-                speed_val_lbl.config(text=f"{info.get('speed', 30)} ft ({round(info.get('speed', 30)*0.3)} m) | {_t('wizard_size')} {info.get('size', 'Media').split()[0]}")
+                speed_val_lbl.config(text=f"{info.get('speed', 30)} ft ({round(info.get('speed', 30)*0.3)} m) | {_t('wizard_size')} {size_word}")
                 vis_val_lbl.config(text=info.get("vision", _t("wizard_vision_normal")))
                 lang_val_lbl.config(text=info.get("languages", _t("wizard_languages_common")))
                 res_val_lbl.config(text=info.get("resistances", _t("wizard_resistances_none")))
@@ -1045,14 +1249,18 @@ class CharacterCreationWizardFrame(ttk.Frame):
                 subraces_lbl.config(text="\n".join(f"• {sub}" for sub in subs))
                 
                 # Rigenera blocchi tratti razziali
+                trait_desc_lbls.clear()
                 for w in traits_container.winfo_children():
                     w.destroy()
                 for t_name, t_desc in info.get("traits", []):
                     t_row = ttk.Frame(traits_container, style="Surface.TFrame")
                     t_row.pack(fill=tk.X, pady=2)
                     ttk.Label(t_row, text=f"• {t_name}:", font=("Segoe UI", 9, "bold"), foreground="#F59E0B", style="Surface.TLabel").pack(anchor="w")
-                    ttk.Label(t_row, text=t_desc, font=("Segoe UI", 9), wraplength=630, justify=tk.LEFT, style="Surface.TLabel").pack(anchor="w", padx=(12, 0), pady=(1, 2))
+                    td_lbl = ttk.Label(t_row, text=t_desc, font=("Segoe UI", 9), wraplength=630, justify=tk.LEFT, style="Surface.TLabel")
+                    td_lbl.pack(anchor="w", padx=(12, 0), pady=(1, 2))
+                    trait_desc_lbls.append(td_lbl)
                     
+                _sync_race_wraplengths()
                 if hasattr(self, "scroll_canvas") and self.scroll_canvas and self.scroll_canvas.winfo_exists():
                     try:
                         self.scroll_canvas.update_idletasks()
@@ -1149,13 +1357,14 @@ class CharacterCreationWizardFrame(ttk.Frame):
         header_frame.pack(fill=tk.X, pady=(0, 6))
         
         ttk.Label(header_frame, text=_t("wizard_step2_title"), style="Title.TLabel").pack(anchor="center")
-        ttk.Label(
+        step2_desc_lbl = ttk.Label(
             header_frame,
             text=_t("wizard_step2_desc"),
             style="Muted.TLabel",
             justify=tk.CENTER,
             wraplength=640
-        ).pack(anchor="center", pady=(2, 0))
+        )
+        step2_desc_lbl.pack(anchor="center", pady=(2, 0))
 
         # Barra Filtri di Categoria & Confronto
         filter_bar = ttk.Frame(parent, style="Surface.TFrame", padding=(8, 5))
@@ -1181,9 +1390,13 @@ class CharacterCreationWizardFrame(ttk.Frame):
 
         cat_labels = {
             "Tutte": _t("wizard_cat_all"),
+            "⚔️ Marziali": f"⚔️ {_t('wizard_cat_martial')}" if get_language() == "en" else "⚔️ Marziali",
+            "🔮 Incantatori": f"🔮 {_t('wizard_cat_magical')}" if get_language() == "en" else "🔮 Incantatori",
+            "🛡️ Ibridi": f"🛡️ {_t('wizard_cat_hybrid')}" if get_language() == "en" else "🛡️ Ibridi",
+            "🗡️ Esperti": f"🗡️ {_t('wizard_cat_specialists')}" if get_language() == "en" else "🗡️ Esperti",
             "Combattenti": _t("wizard_cat_martial"),
             "Magiche": _t("wizard_cat_magical"),
-            "Ibride": _t("wizard_cat_hybrid")
+            "Ibride": _t("wizard_cat_hybrid"),
         }
         for cat in CLASS_CATEGORIES:
             btn = ttk.Button(
@@ -1201,8 +1414,11 @@ class CharacterCreationWizardFrame(ttk.Frame):
         # Barra di selezione classe con pulsanti rapido precedente/successivo e badge ruolo
         sel_frame = ttk.Frame(parent, style="Surface.TFrame", padding=(10, 8))
         sel_frame.pack(fill=tk.X, pady=(0, 10))
-        
-        ttk.Label(sel_frame, text=_t("wizard_lbl_class"), font=("Segoe UI", 11, "bold"), foreground=ACCENT_GOLD, style="Surface.TLabel").pack(side=tk.LEFT, padx=(5, 10))
+
+        sel_left = ttk.Frame(sel_frame, style="Surface.TFrame")
+        sel_left.pack(side=tk.LEFT)
+
+        ttk.Label(sel_left, text=_t("wizard_lbl_class"), font=("Segoe UI", 11, "bold"), foreground=ACCENT_GOLD, style="Surface.TLabel").pack(side=tk.LEFT, padx=(5, 10))
         
         class_list = list(CLASSES.keys())
         current_class = self.char_data.get("char_class", "Guerriero")
@@ -1225,18 +1441,18 @@ class CharacterCreationWizardFrame(ttk.Frame):
             new_c = cur_canon[(idx + 1) % len(cur_canon)]
             self.class_var.set(translate_class(new_c))
 
-        btn_prev = ttk.Button(sel_frame, text=_t("btn_prev"), width=8, command=_prev_class, style="Dark.TButton")
+        btn_prev = ttk.Button(sel_left, text=_t("btn_prev"), width=8, command=_prev_class, style="Dark.TButton")
         btn_prev.pack(side=tk.LEFT, padx=3)
         
         display_class_list = [translate_class(c) for c in class_list]
-        cb = ttk.Combobox(sel_frame, textvariable=self.class_var, values=display_class_list, state="readonly", font=("Georgia", 11, "bold"), width=16)
+        cb = ttk.Combobox(sel_left, textvariable=self.class_var, values=display_class_list, state="readonly", font=("Georgia", 11, "bold"), width=16)
         cb.pack(side=tk.LEFT, padx=6)
         
-        btn_next = ttk.Button(sel_frame, text=_t("btn_next_arrow"), width=8, command=_next_class, style="Dark.TButton")
+        btn_next = ttk.Button(sel_left, text=_t("btn_next_arrow"), width=8, command=_next_class, style="Dark.TButton")
         btn_next.pack(side=tk.LEFT, padx=3)
         
-        role_badge_lbl = ttk.Label(sel_frame, text="", style="BadgeBlue.TLabel")
-        role_badge_lbl.pack(side=tk.RIGHT, padx=5)
+        role_badge_lbl = ttk.Label(sel_frame, text="", style="BadgeBlue.TLabel", justify=tk.LEFT, wraplength=260)
+        role_badge_lbl.pack(side=tk.RIGHT, padx=(8, 2))
 
         # Scheda Dettagli Classe (Card)
         card = ttk.Frame(parent, style="Card.TFrame", padding=14)
@@ -1263,36 +1479,40 @@ class CharacterCreationWizardFrame(ttk.Frame):
         # Griglia Quick Stats / Pillole informative
         stats_frame = ttk.Frame(card, style="Surface.TFrame")
         stats_frame.pack(fill=tk.X, pady=(2, 8))
-        stats_frame.columnconfigure(0, weight=1)
-        stats_frame.columnconfigure(1, weight=1)
+        stats_frame.columnconfigure(0, weight=1, uniform="class_stats_col")
+        stats_frame.columnconfigure(1, weight=1, uniform="class_stats_col")
         
         # Cella 1: Dado Vita
         cell_hd = ttk.Frame(stats_frame, style="Surface.TFrame")
-        cell_hd.grid(row=0, column=0, sticky="w", padx=6, pady=3)
-        ttk.Label(cell_hd, text=_t("wizard_lbl_hit_die"), font=("Segoe UI", 9, "bold"), foreground=ACCENT_GOLD, style="Surface.TLabel").pack(side=tk.LEFT)
-        hd_val_lbl = ttk.Label(cell_hd, text="", font=("Segoe UI", 9), style="Surface.TLabel")
-        hd_val_lbl.pack(side=tk.LEFT, padx=4)
+        cell_hd.grid(row=0, column=0, sticky="ew", padx=6, pady=3)
+        hd_key_lbl = ttk.Label(cell_hd, text=_t("wizard_lbl_hit_die"), font=("Segoe UI", 9, "bold"), foreground=ACCENT_GOLD, style="Surface.TLabel")
+        hd_key_lbl.pack(side=tk.LEFT, anchor="nw")
+        hd_val_lbl = ttk.Label(cell_hd, text="", font=("Segoe UI", 9), wraplength=190, justify=tk.LEFT, style="Surface.TLabel")
+        hd_val_lbl.pack(side=tk.LEFT, anchor="nw", padx=4)
         
         # Cella 2: Caratteristica Primaria
         cell_prim = ttk.Frame(stats_frame, style="Surface.TFrame")
-        cell_prim.grid(row=0, column=1, sticky="w", padx=6, pady=3)
-        ttk.Label(cell_prim, text=_t("wizard_primary_stat"), font=("Segoe UI", 9, "bold"), foreground=ACCENT_GOLD, style="Surface.TLabel").pack(side=tk.LEFT)
-        prim_val_lbl = ttk.Label(cell_prim, text="", font=("Segoe UI", 9), style="Surface.TLabel")
-        prim_val_lbl.pack(side=tk.LEFT, padx=4)
+        cell_prim.grid(row=0, column=1, sticky="ew", padx=6, pady=3)
+        prim_key_lbl = ttk.Label(cell_prim, text=_t("wizard_primary_stat"), font=("Segoe UI", 9, "bold"), foreground=ACCENT_GOLD, style="Surface.TLabel")
+        prim_key_lbl.pack(side=tk.LEFT, anchor="nw")
+        prim_val_lbl = ttk.Label(cell_prim, text="", font=("Segoe UI", 9), wraplength=190, justify=tk.LEFT, style="Surface.TLabel")
+        prim_val_lbl.pack(side=tk.LEFT, anchor="nw", padx=4)
         
         # Cella 3: Tiri Salvezza
         cell_st = ttk.Frame(stats_frame, style="Surface.TFrame")
-        cell_st.grid(row=1, column=0, sticky="w", padx=6, pady=3)
-        ttk.Label(cell_st, text=_t("wizard_lbl_saving_throws"), font=("Segoe UI", 9, "bold"), foreground=ACCENT_GOLD, style="Surface.TLabel").pack(side=tk.LEFT)
-        st_val_lbl = ttk.Label(cell_st, text="", font=("Segoe UI", 9), style="Surface.TLabel")
-        st_val_lbl.pack(side=tk.LEFT, padx=4)
+        cell_st.grid(row=1, column=0, sticky="ew", padx=6, pady=3)
+        st_key_lbl = ttk.Label(cell_st, text=_t("wizard_lbl_saving_throws"), font=("Segoe UI", 9, "bold"), foreground=ACCENT_GOLD, style="Surface.TLabel")
+        st_key_lbl.pack(side=tk.LEFT, anchor="nw")
+        st_val_lbl = ttk.Label(cell_st, text="", font=("Segoe UI", 9), wraplength=190, justify=tk.LEFT, style="Surface.TLabel")
+        st_val_lbl.pack(side=tk.LEFT, anchor="nw", padx=4)
         
         # Cella 4: Competenze
         cell_prof = ttk.Frame(stats_frame, style="Surface.TFrame")
-        cell_prof.grid(row=1, column=1, sticky="w", padx=6, pady=3)
-        ttk.Label(cell_prof, text=_t("wizard_lbl_proficiencies"), font=("Segoe UI", 9, "bold"), foreground=ACCENT_GOLD, style="Surface.TLabel").pack(side=tk.LEFT)
-        prof_val_lbl = ttk.Label(cell_prof, text="", font=("Segoe UI", 9), wraplength=300, justify=tk.LEFT, style="Surface.TLabel")
-        prof_val_lbl.pack(side=tk.LEFT, padx=4)
+        cell_prof.grid(row=1, column=1, sticky="ew", padx=6, pady=3)
+        prof_key_lbl = ttk.Label(cell_prof, text=_t("wizard_lbl_proficiencies"), font=("Segoe UI", 9, "bold"), foreground=ACCENT_GOLD, style="Surface.TLabel")
+        prof_key_lbl.pack(side=tk.LEFT, anchor="nw")
+        prof_val_lbl = ttk.Label(cell_prof, text="", font=("Segoe UI", 9), wraplength=190, justify=tk.LEFT, style="Surface.TLabel")
+        prof_val_lbl.pack(side=tk.LEFT, anchor="nw", padx=4)
 
         ttk.Separator(card, orient="horizontal").pack(fill=tk.X, pady=6)
 
@@ -1349,7 +1569,7 @@ class CharacterCreationWizardFrame(ttk.Frame):
         # Frame di selezione sottoclasse di Livello 1 per Chierico, Stregone e Warlock
         subclass_selector_frame = ttk.Frame(card, style="Surface.TFrame")
         self.subclass_var = tk.StringVar(value=self.char_data.get("subclass", ""))
-        lbl_sub_prompt = ttk.Label(subclass_selector_frame, text="⚡ Scegli la Sottoclasse di Livello 1 (D&D 5e RAW):", font=("Segoe UI", 9, "bold"), foreground=ACCENT_GOLD, style="Surface.TLabel")
+        lbl_sub_prompt = ttk.Label(subclass_selector_frame, text=_t("wizard_lvl1_subclass_prompt"), font=("Segoe UI", 9, "bold"), foreground=ACCENT_GOLD, style="Surface.TLabel")
         lbl_sub_prompt.pack(anchor="w", pady=(4, 2))
         self.subclass_combo = ttk.Combobox(subclass_selector_frame, textvariable=self.subclass_var, state="readonly", width=42, font=self.default_font)
         self.subclass_combo.pack(anchor="w", pady=(0, 4))
@@ -1358,13 +1578,52 @@ class CharacterCreationWizardFrame(ttk.Frame):
             self.char_data["subclass"] = self.subclass_var.get()
         self.subclass_var.trace_add("write", _on_subclass_choice)
         
+        feat_desc_lbls = []
+
+        def _sync_class_wraplengths(_event=None):
+            try:
+                if sel_frame.winfo_exists():
+                    ev_w = int(getattr(_event, "width", 0) or 0) if getattr(_event, "widget", None) is sel_frame else 0
+                    if ev_w > 200:
+                        sel_w = ev_w
+                    elif sel_frame.winfo_ismapped() and int(sel_frame.winfo_width() or 0) > 200:
+                        sel_w = int(sel_frame.winfo_width())
+                    else:
+                        sel_w = max(520, self._resolve_effective_window_width_for(sel_frame, 820) - 46)
+                    if not sel_left.winfo_ismapped():
+                        sel_left.update_idletasks()
+                    left_w = int(sel_left.winfo_reqwidth() or 0)
+                    if left_w <= 200:
+                        left_w = 415
+                    role_wrap = max(160, sel_w - left_w - 54)
+                    cur_role_wrap = int(role_badge_lbl.cget("wraplength") or 0)
+                    if abs(cur_role_wrap - role_wrap) > 2:
+                        role_badge_lbl.configure(wraplength=role_wrap)
+            except Exception:
+                pass
+            self._sync_two_col_stats_wraplengths(
+                stats_frame,
+                half_pairs=[
+                    (hd_key_lbl, hd_val_lbl),
+                    (prim_key_lbl, prim_val_lbl),
+                    (st_key_lbl, st_val_lbl),
+                    (prof_key_lbl, prof_val_lbl),
+                ],
+                extra_labels=(step2_desc_lbl, tagline_lbl, overview_lbl, playstyle_lbl, subclasses_lbl),
+                indented_labels=(quick_build_lbl, gear_lbl, magic_lbl, *feat_desc_lbls),
+            )
+
+        stats_frame.bind("<Configure>", _sync_class_wraplengths)
+        card.bind("<Configure>", _sync_class_wraplengths)
+        sel_frame.bind("<Configure>", _sync_class_wraplengths)
+
         def update_desc(*args):
             raw_c = self.class_var.get()
             c = translate_class(raw_c, "it")
             self.char_data["char_class"] = c
             if c in CLASSES:
                 info = get_class_info(c)
-                name_lbl.config(text=f"{_t('lbl_class', default='Classe')}: {translate_class(c)}")
+                name_lbl.config(text=f"{_t('lbl_class', default='Classe').rstrip(':')}: {translate_class(c)}")
                 role_badge_lbl.config(text=info.get("role", ""))
                 complexity_lbl.config(text=info.get("complexity", "").split("(")[0].strip())
                 tagline_lbl.config(text=f'"{info.get("tagline", "")}"')
@@ -1406,14 +1665,18 @@ class CharacterCreationWizardFrame(ttk.Frame):
                     self.char_data["subclass"] = ""
                 
                 # Rigenera blocchi privilegi di livello 1
+                feat_desc_lbls.clear()
                 for w in features_container.winfo_children():
                     w.destroy()
                 for feat_name, feat_desc in info.get("features_lvl1", []):
                     f_row = ttk.Frame(features_container, style="Surface.TFrame")
                     f_row.pack(fill=tk.X, pady=2)
                     ttk.Label(f_row, text=f"• {feat_name}:", font=("Segoe UI", 9, "bold"), foreground="#F59E0B", style="Surface.TLabel").pack(anchor="w")
-                    ttk.Label(f_row, text=feat_desc, font=("Segoe UI", 9), wraplength=630, justify=tk.LEFT, style="Surface.TLabel").pack(anchor="w", padx=(12, 0), pady=(1, 2))
+                    fd_lbl = ttk.Label(f_row, text=feat_desc, font=("Segoe UI", 9), wraplength=630, justify=tk.LEFT, style="Surface.TLabel")
+                    fd_lbl.pack(anchor="w", padx=(12, 0), pady=(1, 2))
+                    feat_desc_lbls.append(fd_lbl)
                     
+                _sync_class_wraplengths()
                 if hasattr(self, "scroll_canvas") and self.scroll_canvas and self.scroll_canvas.winfo_exists():
                     try:
                         self.scroll_canvas.update_idletasks()
@@ -1672,6 +1935,23 @@ class CharacterCreationWizardFrame(ttk.Frame):
         lbl_equip = ttk.Label(card_bg, text="", style="Muted.TLabel", wraplength=580, justify=tk.LEFT)
         lbl_equip.pack(anchor="w", pady=(6, 0))
 
+        def _sync_bg_wraplengths(_event=None):
+            try:
+                if not card_bg.winfo_exists():
+                    return
+                bw = int(card_bg.winfo_width() or 0) if card_bg.winfo_ismapped() else 0
+                if bw <= 100:
+                    bw = max(500, self._resolve_effective_window_width_for(card_bg, 820) - 56)
+                target_w = max(440, bw - 32)
+                for lbl in (lbl_bg_desc, lbl_feat_desc, lbl_equip):
+                    if lbl.winfo_exists() and abs(int(lbl.cget("wraplength") or 0) - target_w) > 4:
+                        lbl.configure(wraplength=target_w)
+            except Exception:
+                pass
+
+        card_bg.bind("<Configure>", _sync_bg_wraplengths)
+        _sync_bg_wraplengths()
+
         # 3. Le 4 Colonne Ruolistiche 5e (Tratti, Ideali, Legami, Difetti)
         roleplay_header = ttk.Frame(parent)
         roleplay_header.pack(fill=tk.X, pady=(10, 6))
@@ -1778,11 +2058,11 @@ class CharacterCreationWizardFrame(ttk.Frame):
         ana_frame.columnconfigure(1, weight=1)
         ana_frame.columnconfigure(3, weight=1)
 
-        ttk.Label(ana_frame, text=f"{_t('sheet_char_name', default='Nome')}:*", font=("Segoe UI", 9, "bold")).grid(row=0, column=0, sticky="e", padx=(0, 4), pady=4)
+        ttk.Label(ana_frame, text=f"{_t('sheet_char_name', default='Nome').rstrip(':')}:*", font=("Segoe UI", 9, "bold")).grid(row=0, column=0, sticky="e", padx=(0, 4), pady=4)
         self.name_var = tk.StringVar(value=self.char_data.get("name", ""))
         ttk.Entry(ana_frame, textvariable=self.name_var).grid(row=0, column=1, sticky="ew", padx=(0, 10), pady=4)
 
-        ttk.Label(ana_frame, text=f"{_t('sheet_char_campaign', default='Campagna')}:", font=("Segoe UI", 9)).grid(row=0, column=2, sticky="e", padx=(0, 4), pady=4)
+        ttk.Label(ana_frame, text=f"{_t('sheet_char_campaign', default='Campagna').rstrip(':')}:", font=("Segoe UI", 9)).grid(row=0, column=2, sticky="e", padx=(0, 4), pady=4)
         self.camp_var = tk.StringVar(value=self.char_data.get("campaign", ""))
         ttk.Entry(ana_frame, textvariable=self.camp_var).grid(row=0, column=3, sticky="ew", pady=4)
 
@@ -1790,7 +2070,7 @@ class CharacterCreationWizardFrame(ttk.Frame):
         self.origin_var = tk.StringVar(value=self.char_data.get("origin_place", _t("wizard_origin_default")))
         ttk.Entry(ana_frame, textvariable=self.origin_var).grid(row=1, column=1, sticky="ew", padx=(0, 10), pady=4)
 
-        ttk.Label(ana_frame, text=f"{_t('sheet_header_alignment', default='Allineamento')}:", font=("Segoe UI", 9)).grid(row=1, column=2, sticky="e", padx=(0, 4), pady=4)
+        ttk.Label(ana_frame, text=f"{_t('sheet_header_alignment', default='Allineamento').rstrip(':')}:", font=("Segoe UI", 9)).grid(row=1, column=2, sticky="e", padx=(0, 4), pady=4)
         
         align_keys = list(ALIGNMENTS.keys())
         initial_align = ALIGNMENT_NONE
@@ -2371,6 +2651,10 @@ class CharacterCreationWizard(tk.Toplevel):
         except Exception:
             self.geometry("760x640")
         apply_modern_window_style(self)
+        try:
+            self.update_idletasks()
+        except tk.TclError:
+            pass
         self.transient(master)
         self.grab_set()
 

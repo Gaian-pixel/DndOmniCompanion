@@ -26,6 +26,14 @@ srd_data/
 # Screenshots & Testing
 ui_screenshots/
 *.log
+tests/gui/reports/screenshots/*
+!tests/gui/reports/screenshots/.gitkeep
+tests/gui/reports/logs/*
+!tests/gui/reports/logs/.gitkeep
+tests/gui/reports/results/*
+!tests/gui/reports/results/.gitkeep
+tests/gui/reports/bridge/*
+!tests/gui/reports/bridge/.gitkeep
 
 # Audio Library & Cache
 audio_library/*
