@@ -46,6 +46,31 @@ def has_effect_or_condition(entity, name_it, name_en=None):
             return True
     return False
 
+_SHIELD_SPELL_EXACT_NAMES = frozenset({
+    "scudo",
+    "shield",
+    "shield_spell",
+    "incantesimo scudo",
+    "shield spell",
+    "scudo (+5 ca)",
+    "shield (+5 ac)",
+})
+
+def has_shield_spell_active(entity) -> bool:
+    """Exact match for the +5 Shield reaction spell so Shield of Faith / Fire Shield / etc. never trigger +5 AC."""
+    if not entity:
+        return False
+    for c in (getattr(entity, "conditions", None) or []):
+        if str(c or "").strip().lower() in _SHIELD_SPELL_EXACT_NAMES:
+            return True
+    for e in (getattr(entity, "active_effects", None) or []):
+        if isinstance(e, dict):
+            for field_k in ("name", "id", "key"):
+                val = str(e.get(field_k, "") or "").strip().lower()
+                if val in _SHIELD_SPELL_EXACT_NAMES:
+                    return True
+    return False
+
 def _end_rage_if_unconscious(target_player, game_state=None) -> bool:
     """Termina automaticamente l'Ira barbarica se il personaggio cade privo di sensi / a 0 PF (PHB p. 48)."""
     if not target_player:
@@ -1738,6 +1763,23 @@ def handle_attack_request(data, player, game_state):
                 send_message(player.conn, make_error_reply("I famigli standard non possono attaccare (D&D 5e PHB p. 240)! Possono compiere l'azione Aiuto, Schivata, Scatto o erogare incantesimi a contatto."))
             return
 
+    # D&D 5e 2014 PHB Errata p. 147: valida occupazione delle mani solo per attacchi con arma (non incantesimi)
+    if not data.get("is_spell", False):
+        atk_sheet = getattr(player, "full_sheet", None)
+        if isinstance(atk_sheet, dict):
+            from common.item_modifiers import validate_weapon_attack_hand_occupancy
+            atk_grip = data.get("grip")
+            if atk_grip is None and data.get("is_two_handed"):
+                atk_grip = "2h"
+            atk_offhand = bool(data.get("is_offhand", False))
+            ok_hands, hands_err = validate_weapon_attack_hand_occupancy(
+                atk_sheet, weapon_name, grip=atk_grip, is_offhand=atk_offhand
+            )
+            if not ok_hands:
+                if player and getattr(player, "conn", None):
+                    send_message(player.conn, make_error_reply(hands_err))
+                return
+
     strict_lock = False
     if hasattr(game_state, "automation_settings") and isinstance(game_state.automation_settings, dict):
         strict_lock = game_state.automation_settings.get("strict_turn_lock", False)
@@ -2400,7 +2442,7 @@ def handle_attack_request(data, player, game_state):
                 pass
                 
         scudo_applicato = False
-        if has_effect_or_condition(target_player, "Scudo", "Shield"):
+        if has_shield_spell_active(target_player):
             target_ac += 5
             scudo_applicato = True
         if _facing_res.get("ignore_shield"):

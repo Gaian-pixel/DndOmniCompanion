@@ -1053,3 +1053,147 @@ def recharge_item_dict(item_dict: Dict[str, Any]) -> Optional[str]:
     item_dict["charges_current"] = new_cur
     return f"✨ **{item_dict.get('name', 'Oggetto')}** recupera +{actual_gain} cariche all'alba [{rec_formula} = {rolled}] ({new_cur}/{c_max})."
 
+
+# D&D 5e 2014 PHB p. 149 (con Errata ufficiale PHB p. 147):
+# La proprietà "A Due Mani" si applica SOLO quando si attacca con l'arma, non quando la si trasporta o la si tiene in mano.
+_STRICTLY_TWO_HANDED_WEAPON_KEYS = frozenset({
+    "greatsword",
+    "greataxe",
+    "maul",
+    "halberd",
+    "glaive",
+    "pike",
+    "greatclub",
+    "longbow",
+    "shortbow",
+    "heavy crossbow",
+    "light crossbow",
+})
+
+_VERSATILE_WEAPON_DICE = {
+    "longsword": ("1d8", "1d10"),
+    "battleaxe": ("1d8", "1d10"),
+    "warhammer": ("1d8", "1d10"),
+    "quarterstaff": ("1d6", "1d8"),
+    "spear": ("1d6", "1d8"),
+    "trident": ("1d6", "1d8"),
+}
+
+
+def _weapon_name_and_props(weapon_or_name: Any, weapon_props: Any = None) -> tuple[str, list[str]]:
+    if isinstance(weapon_or_name, dict):
+        name = str(weapon_or_name.get("name", "") or "")
+        props_parts = [
+            str(weapon_or_name.get("type", "") or ""),
+            str(weapon_or_name.get("properties", "") or ""),
+            str(weapon_or_name.get("category", "") or ""),
+            str(weapon_or_name.get("desc", "") or ""),
+        ]
+        if weapon_props:
+            if isinstance(weapon_props, (list, tuple, set)):
+                props_parts.extend(str(p or "") for p in weapon_props)
+            else:
+                props_parts.append(str(weapon_props))
+        return name, [p for p in props_parts if p.strip()]
+    name = str(weapon_or_name or "")
+    props_list = []
+    if weapon_props:
+        if isinstance(weapon_props, (list, tuple, set)):
+            props_list = [str(p or "") for p in weapon_props if str(p or "").strip()]
+        else:
+            props_list = [str(weapon_props)]
+    return name, props_list
+
+
+def is_strictly_two_handed_weapon(weapon_or_name: Any, weapon_props: Any = None, mounted: bool = False) -> bool:
+    """
+    Ritorna True se l'arma richiede obbligatoriamente due mani per attaccare (PHB 2014 p. 147, 149).
+    Gestisce anche la Lancia da Cavaliere (`lance`), che richiede due mani solo quando non si è in sella.
+    """
+    from common.character_schema import canonicalize_weapon_key
+    name, props = _weapon_name_and_props(weapon_or_name, weapon_props)
+    canon_key, _ = canonicalize_weapon_key(name, props)
+    if canon_key in _STRICTLY_TWO_HANDED_WEAPON_KEYS:
+        return True
+    if canon_key == "lance":
+        return not mounted
+    blob = f"{name} {' '.join(props)}".lower()
+    if "versatile" in blob:
+        return False
+    return any(k in blob for k in ("due mani", "two-handed", "two handed"))
+
+
+def get_versatile_weapon_dice(weapon_or_name: Any, weapon_props: Any = None) -> Optional[tuple[str, str]]:
+    """
+    Ritorna `(dado_1h, dado_2h)` se l'arma ha la proprietà Versatile (PHB 2014 p. 149), altrimenti None.
+    """
+    import re
+    from common.character_schema import canonicalize_weapon_key
+    name, props = _weapon_name_and_props(weapon_or_name, weapon_props)
+    canon_key, _ = canonicalize_weapon_key(name, props)
+    if canon_key in _VERSATILE_WEAPON_DICE:
+        return _VERSATILE_WEAPON_DICE[canon_key]
+    blob = f"{name} {' '.join(props)}".lower()
+    if "versatile" in blob:
+        m = re.search(r"versatile\s*\(?\s*(\d+d\d+)\s*\)?", blob)
+        base_d = str(weapon_or_name.get("damage_dice", "1d8")) if isinstance(weapon_or_name, dict) else "1d8"
+        if m:
+            return (base_d, m.group(1))
+    return None
+
+
+def get_weapon_effective_grip_and_dice(
+    character_or_dict: Any,
+    weapon_or_name: Any,
+    grip_override: Optional[str] = None,
+) -> tuple[str, str]:
+    """
+    Restituisce `(impugnatura_effettiva, dado_danno)` in `{'1h', '2h'}` rispettando Versatile e Due Mani.
+    """
+    mounted = bool(_get_char_field(character_or_dict, "mount_name", None))
+    base_dice = str(weapon_or_name.get("damage_dice", "1d8")) if isinstance(weapon_or_name, dict) else "1d8"
+    if is_strictly_two_handed_weapon(weapon_or_name, mounted=mounted):
+        return ("2h", base_dice)
+    v_pair = get_versatile_weapon_dice(weapon_or_name)
+    raw_grip = grip_override if grip_override is not None else (
+        weapon_or_name.get("grip") if isinstance(weapon_or_name, dict) else None
+    )
+    grip = str(raw_grip or "1h").strip().lower()
+    if v_pair:
+        if grip in ("2h", "two_handed", "two-handed", "due_mani"):
+            return ("2h", v_pair[1])
+        return ("1h", v_pair[0] if base_dice == v_pair[1] else base_dice)
+    return ("1h", base_dice)
+
+
+def validate_weapon_attack_hand_occupancy(
+    character_or_dict: Any,
+    weapon_or_name: Any,
+    grip: Optional[str] = None,
+    is_offhand: bool = False,
+) -> tuple[bool, str]:
+    """
+    Valida l'occupazione delle mani al momento dell'attacco (D&D 5e 2014 PHB p. 144, 147, 195 + Errata p. 147).
+    - Con uno Scudo impugnato (`container == 'equipped'`), un attacco a due mani (arma strettamente A Due Mani
+      o Versatile usata in presa `2h`) o un attacco secondario di Combattere con Due Armi (`is_offhand=True`)
+      non è consentito finché lo scudo occupa una mano.
+    """
+    mods = calculate_character_item_modifiers(character_or_dict)
+    has_shield = bool(mods.get("has_shield", False))
+    mounted = bool(_get_char_field(character_or_dict, "mount_name", None))
+    w_name, w_props = _weapon_name_and_props(weapon_or_name)
+    strict_2h = is_strictly_two_handed_weapon(weapon_or_name, w_props, mounted=mounted)
+    eff_grip = str(
+        grip if grip is not None else (weapon_or_name.get("grip", "1h") if isinstance(weapon_or_name, dict) else "1h")
+    ).strip().lower()
+    is_2h_attack = strict_2h or (eff_grip in ("2h", "two_handed", "two-handed", "due_mani") and get_versatile_weapon_dice(weapon_or_name, w_props) is not None)
+
+    if is_offhand and has_shield:
+        return False, "Non puoi effettuare un attacco con la mano secondaria mentre impugni uno scudo (PHB p. 144, 195)."
+    if is_offhand and strict_2h:
+        return False, f"'{w_name}' richiede due mani e non può essere usata come attacco con la mano secondaria (PHB p. 147, 195)."
+    if is_2h_attack and has_shield:
+        return False, f"Non puoi attaccare con '{w_name}' a due mani mentre impugni uno scudo: togli lo scudo o usa una presa a 1 mano (PHB Errata p. 147)."
+    return True, ""
+
+

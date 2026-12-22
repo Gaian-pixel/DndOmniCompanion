@@ -932,17 +932,38 @@ class DMCampaignSessionMixin:
                     if not isinstance(sheet.get("inventory_grid"), list):
                         sheet["inventory_grid"] = [None] * 25
                     grid = sheet["inventory_grid"]
+                    prev_calc_ac = None
+                    try:
+                        from common.item_modifiers import compute_effective_ac
+                        prev_calc_ac = compute_effective_ac(sheet)
+                    except Exception:
+                        pass
                     target_slot = slot_idx if (slot_idx is not None and 0 <= slot_idx < len(grid)) else None
+                    removed_item_id = None
                     if is_remove:
                         if target_slot is not None:
+                            if isinstance(grid[target_slot], dict):
+                                removed_item_id = str(grid[target_slot].get("item_id", "") or "").strip() or None
                             grid[target_slot] = None
                         else:
                             for s_i in range(len(grid)):
                                 if grid[s_i] and grid[s_i].get("name") == it_name:
+                                    removed_item_id = str(grid[s_i].get("item_id", "") or "").strip() or None
                                     grid[s_i] = None
                                     break
+                        if removed_item_id and isinstance(sheet.get("weapons"), list):
+                            sheet["weapons"] = [
+                                w for w in sheet["weapons"]
+                                if not (
+                                    isinstance(w, dict)
+                                    and w.get("synced_from_inventory")
+                                    and str(w.get("source_item_id", "") or "").strip() == removed_item_id
+                                )
+                            ]
                     else:
+                        from common.character_schema import ensure_inventory_item_id
                         clean_item = {k: v for k, v in item.items() if k not in ("action", "target_collection")}
+                        ensure_inventory_item_id(clean_item)
                         if target_slot is None or grid[target_slot] is not None:
                             target_slot = None
                             for s_i in range(len(grid)):
@@ -958,14 +979,8 @@ class DMCampaignSessionMixin:
                     try:
                         from common.item_modifiers import compute_effective_ac, calculate_character_item_modifiers
                         mods = calculate_character_item_modifiers(sheet)
-                        if (
-                            is_remove or
-                            mods.get("equipped_armor") is not None or
-                            mods.get("has_shield", False) or
-                            mods.get("bonus_ac", 0) != 0 or
-                            mods.get("special_ac_base") is not None
-                        ):
-                            new_ac = compute_effective_ac(sheet, mods)
+                        new_ac = compute_effective_ac(sheet, mods)
+                        if prev_calc_ac is not None and new_ac != prev_calc_ac:
                             sheet["ac"] = new_ac
                             player.ac = new_ac
                     except Exception:
@@ -1139,12 +1154,23 @@ class DMCampaignSessionMixin:
             char.death_saves = copy.deepcopy(ds_src) if isinstance(ds_src, dict) else {"successes": 0, "failures": 0}
             char.exhaustion_level = int(getattr(p, "exhaustion_level", sheet.get("exhaustion_level", 0)) or 0)
 
-            for int_field in ("hit_dice_current", "hit_dice_total", "level", "lucky_points", "arcane_ward_hp", "wild_shape_uses", "wild_shape_max", "bardic_inspiration_current", "lay_on_hands_pool"):
+            for int_field in (
+                "hit_dice_current", "hit_dice_total", "level", "lucky_points", "arcane_ward_hp",
+                "wild_shape_uses", "wild_shape_max", "bardic_inspiration_current", "lay_on_hands_pool",
+                "sorcery_points_current", "sorcery_points_max",
+                "superiority_dice_current", "superiority_dice_max",
+                "spell_points_current", "spell_points_max",
+            ):
                 if int_field in sheet and sheet.get(int_field) is not None:
                     try:
                         setattr(char, int_field, int(sheet[int_field]))
                     except (ValueError, TypeError):
                         pass
+
+            for str_field in ("subrace", "origin_place", "subclass"):
+                s_val = sheet.get(str_field)
+                if isinstance(s_val, str) and s_val.strip():
+                    setattr(char, str_field, s_val.strip())
 
             exp_val = sheet.get("exp") if sheet.get("exp") is not None else sheet.get("xp")
             if exp_val is not None:
@@ -1160,11 +1186,11 @@ class DMCampaignSessionMixin:
                 char.has_inspiration = bool(sheet["inspiration"])
                 char.inspiration = bool(sheet["inspiration"])
 
-            for bool_field in ("arcane_recovery_used", "relentless_endurance_used"):
+            for bool_field in ("arcane_recovery_used", "natural_recovery_used", "relentless_endurance_used"):
                 if bool_field in sheet:
                     setattr(char, bool_field, bool(sheet[bool_field]))
 
-            for dict_field in ("spell_slots", "pact_slots", "class_resources", "hit_dice_pools", "currency", "attributes", "skills", "classes", "subclasses"):
+            for dict_field in ("spell_slots", "flexible_casting_slots", "pact_slots", "class_resources", "hit_dice_pools", "currency", "attributes", "skills", "classes", "subclasses"):
                 val = sheet.get(dict_field)
                 if isinstance(val, dict):
                     setattr(char, dict_field, copy.deepcopy(val))

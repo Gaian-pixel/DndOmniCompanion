@@ -178,45 +178,68 @@ def is_proficient_with_weapon(entity: Any, weapon_name: str, weapon_props: Optio
     if not (sheet.get("classes") or sheet.get("char_class") or sheet.get("class") or getattr(entity, "char_class", "")):
         return True
 
-    if entity_has_keyword(entity, "maestro d'armi", "weapon master"):
-        return True
-    w_low = str(weapon_name or "").lower()
-    if any(k in w_low for k in ("senz'armi", "unarmed")):
-        return True
-    if any(k in w_low for k in ("improvvisat", "improvised")):
-        return entity_has_keyword(entity, "attaccabrighe", "tavern brawler")
+    from common.character_schema import canonicalize_weapon_key, compute_character_proficiencies
 
-    from common.character_schema import compute_character_proficiencies
+    w_canon, w_cat = canonicalize_weapon_key(weapon_name, weapon_props)
+    w_low = str(weapon_name or "").strip().lower()
+    if w_canon == "unarmed":
+        return True
+    if w_canon == "improvised":
+        return entity_has_keyword(entity, "attaccabrighe", "rissaiolo da taverna", "tavern brawler")
+
     prof_arg = sheet if isinstance(sheet, dict) and (sheet.get("classes") or sheet.get("char_class")) else {
-        "classes": sheet.get("classes") if isinstance(sheet.get("classes"), dict) else {},
+        "classes": sheet.get("classes") if isinstance(sheet.get("classes"), dict) else (getattr(entity, "classes", {}) or {}),
         "char_class": str(sheet.get("char_class") or sheet.get("class") or getattr(entity, "char_class", "") or ""),
         "race": str(sheet.get("race") or getattr(entity, "race", "") or ""),
         "subrace": str(sheet.get("subrace") or getattr(entity, "subrace", "") or ""),
         "subclass": str(sheet.get("subclass") or getattr(entity, "subclass", "") or ""),
-        "feats": sheet.get("feats") or getattr(entity, "feats", []),
-        "features": sheet.get("features") or getattr(entity, "features", ""),
+        "subclasses": sheet.get("subclasses") if isinstance(sheet.get("subclasses"), dict) else (getattr(entity, "subclasses", {}) or {}),
+        "feats": sheet.get("feats") if isinstance(sheet.get("feats"), list) else (getattr(entity, "feats", []) or []),
+        "features": sheet.get("features") if sheet.get("features") is not None else (getattr(entity, "features", "") or ""),
+        "features_list": sheet.get("features_list") if isinstance(sheet.get("features_list"), list) else (getattr(entity, "features_list", []) or []),
     }
     c_profs = compute_character_proficiencies(prof_arg)
-    w_profs = [str(w).lower() for w in c_profs.get("weapons", [])]
-    raw_ep = (sheet.get("proficiencies") or {}).get("weapons", []) if isinstance(sheet.get("proficiencies"), dict) else []
-    for ew in (raw_ep or []):
-        ewl = str(ew).lower()
-        if ewl and ewl not in w_profs:
-            w_profs.append(ewl)
-    if any("tutte" in wp or "all" in wp or "marziali" in wp or "martial" in wp for wp in w_profs):
+    w_profs: List[str] = [str(w).strip().lower() for w in c_profs.get("weapons", []) if str(w).strip()]
+    for extra_src in (
+        sheet.get("weapon_proficiencies") if isinstance(sheet, dict) else None,
+        getattr(entity, "weapon_proficiencies", None),
+        (sheet.get("proficiencies") or {}).get("weapons") if isinstance(sheet, dict) and isinstance(sheet.get("proficiencies"), dict) else None,
+    ):
+        for ew in (extra_src or []):
+            ewl = str(ew or "").strip().lower()
+            if ewl and ewl not in w_profs:
+                w_profs.append(ewl)
+
+    has_all = any(wp in ("tutte", "all", "all weapons", "tutte le armi") or "tutte le armi" in wp or "all weapons" in wp for wp in w_profs)
+    has_martial = has_all or any(wp in ("marziali", "marziale", "martial", "armi da guerra", "da guerra", "martial weapons") or "armi da guerra" in wp or "martial" in wp for wp in w_profs)
+    has_simple = has_all or any(wp in ("semplici", "semplice", "simple", "armi semplici", "simple weapons") or "armi semplici" in wp or "simple" in wp for wp in w_profs)
+
+    if w_cat == "simple" and has_simple:
+        return True
+    if w_cat == "martial" and has_martial:
         return True
 
-    martial_kws = (
-        "spada lunga", "longsword", "spadone", "greatsword", "stocco", "rapier", "scimitar",
-        "spada corta", "shortsword", "bipenne", "greataxe", "ascia da battaglia", "battleaxe",
-        "alabarda", "halberd", "falcione", "glaive", "picca", "pike", "maglio", "maul",
-        "martello da guerra", "warhammer", "frusta", "whip", "arco lungo", "longbow",
-        "balestra pesante", "heavy crossbow", "balestra a mano", "hand crossbow", "tridente", "trident",
-    )
-    is_martial = any(k in w_low for k in martial_kws) or any("martial" in str(p).lower() or "marziale" in str(p).lower() for p in (weapon_props or []))
-    if not is_martial and any("semplici" in wp or "simple" in wp for wp in w_profs):
+    # Build canonicalized set of explicitly granted weapon proficiencies
+    canon_profs = set()
+    for wp in w_profs:
+        p_canon, _ = canonicalize_weapon_key(wp)
+        if p_canon:
+            canon_profs.add(p_canon)
+    if w_canon and w_canon in canon_profs:
         return True
-    return any(wp in w_low or w_low in wp for wp in w_profs if len(wp) >= 3)
+
+    # Custom/non-standard weapon name matching (avoid matching category words like 'simple'/'martial')
+    _category_words = {
+        "simple", "semplici", "semplice", "armi semplici", "simple weapons",
+        "martial", "marziali", "marziale", "armi da guerra", "da guerra", "martial weapons",
+        "all", "tutte", "tutte le armi", "all weapons",
+    }
+    for wp in w_profs:
+        if wp in _category_words or len(wp) < 3:
+            continue
+        if w_low and (wp == w_low or wp in w_low or (len(w_low) >= 3 and w_low in wp)):
+            return True
+    return False
 
 
 TOOL_SKILL_SYNERGIES_XGTE: Dict[str, Tuple[str, ...]] = {

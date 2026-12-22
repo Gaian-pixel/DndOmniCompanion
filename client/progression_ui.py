@@ -1064,9 +1064,9 @@ class LevelUpDialog(tk.Toplevel):
 
         cos_mod = (self.character.attributes.get("COS", 10) - 10) // 2
         extra_per_lvl = 0
-        subrace_str = (str(getattr(self.character, "subrace", "")) + " " + str(getattr(self.character, "race", ""))).lower()
+        from common.character_schema import has_dwarven_toughness
         feats_existing = str(getattr(self.character, "features", "")).lower()
-        if "colline" in subrace_str or "hill" in subrace_str or "robustezza nanica" in feats_existing:
+        if has_dwarven_toughness(self.character):
             extra_per_lvl += 1
         is_sorcerer_lvl = "stregon" in chosen_cls_it.lower() or "sorcerer" in chosen_cls_it.lower()
         sorc_sub = (
@@ -1192,6 +1192,9 @@ class LevelUpDialog(tk.Toplevel):
         self.character.proficiency_bonus = 2 + (self.character.level - 1) // 4
 
         # 5. Slot Incantesimo (D&D 5e: Tabella Multiclasse se >1 classe, altrimenti progressione classe singola)
+        flex_slots = getattr(self.character, "flexible_casting_slots", None)
+        if not isinstance(flex_slots, dict):
+            flex_slots = {}
         is_multiclassed = isinstance(getattr(self.character, "classes", None), dict) and len(self.character.classes) > 1
         if is_multiclassed:
             from common.character_schema import calculate_multiclass_spell_slots
@@ -1203,8 +1206,9 @@ class LevelUpDialog(tk.Toplevel):
                     old_entry = self.character.spell_slots.get(lvl_s, {"max": 0, "current": 0})
                     old_mx = int(old_entry.get("max", 0)) if isinstance(old_entry, dict) else 0
                     old_cur = int(old_entry.get("current", 0)) if isinstance(old_entry, dict) else 0
+                    temp_c = max(0, int(flex_slots.get(lvl_s, 0) or 0))
                     diff = max(0, new_mx - old_mx)
-                    self.character.spell_slots[lvl_s] = {"max": new_mx, "current": min(new_mx, old_cur + diff)}
+                    self.character.spell_slots[lvl_s] = {"max": new_mx, "current": min(new_mx + temp_c, old_cur + diff)}
         elif self.api_data and isinstance(self.api_data.get("spellcasting"), dict):
             sc = self.api_data["spellcasting"]
             is_warlock = "warlock" in str(getattr(self.character, "char_class", "")).lower()
@@ -1231,18 +1235,19 @@ class LevelUpDialog(tk.Toplevel):
                     key = f"spell_slots_level_{i}"
                     if key in sc:
                         max_slots = sc[key]
+                        temp_c = max(0, int(flex_slots.get(str(i), 0) or 0))
                         if str(i) in self.character.spell_slots:
                             if isinstance(self.character.spell_slots[str(i)], dict):
                                 old_max = int(self.character.spell_slots[str(i)].get("max", 0))
                                 cur = int(self.character.spell_slots[str(i)].get("current", 0))
                                 diff = max(0, max_slots - old_max)
                                 self.character.spell_slots[str(i)]["max"] = max_slots
-                                self.character.spell_slots[str(i)]["current"] = min(max_slots, cur + diff)
+                                self.character.spell_slots[str(i)]["current"] = min(max_slots + temp_c, cur + diff)
                             else:
                                 old_max = int(self.character.spell_slots[str(i)][1]) if len(self.character.spell_slots[str(i)]) >= 2 else 0
                                 cur = int(self.character.spell_slots[str(i)][0]) if len(self.character.spell_slots[str(i)]) >= 1 else 0
                                 diff = max(0, max_slots - old_max)
-                                self.character.spell_slots[str(i)] = [min(max_slots, cur + diff), max_slots]
+                                self.character.spell_slots[str(i)] = [min(max_slots + temp_c, cur + diff), max_slots]
                         else:
                             self.character.spell_slots[str(i)] = {"max": max_slots, "current": max_slots}
 

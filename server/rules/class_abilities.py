@@ -2040,7 +2040,7 @@ def handle_class_feature_request(data, player, game_state):
         return
 
     feat = str(data.get("feature", "") or "").strip().lower()
-    combat_turn_feats = ("action_surge", "azione_furente", "azione_impetuosa", "second_wind", "secondo_fiato", "secondo fiato", "rage", "ira", "ira_barbarica")
+    combat_turn_feats = ("action_surge", "azione_furente", "azione_impetuosa", "second_wind", "secondo_fiato", "secondo fiato", "rage", "ira", "ira_barbarica", "breath_weapon", "arma_a_soffio", "arma a soffio")
     if not _check_combat_turn_and_incapacitated(actor, player, game_state, "usare un privilegio di classe", require_turn=(feat in combat_turn_feats)):
         return
     if _check_surprised_block(actor, game_state, "usare un privilegio di classe"):
@@ -2195,17 +2195,15 @@ def handle_class_feature_request(data, player, game_state):
 
     # 0C. Barbarian Rage (PHB p. 48, Azione Bonus)
     if feat in ("rage", "ira", "ira_barbarica"):
+        from common.character_schema import compute_barbarian_rage_max, has_explicit_rage_feature
         b_lvl = entity_get_class_level(actor, "barbar", "barbarian")
-        has_rage_feat = (
-            b_lvl >= 1
-            or entity_has_keyword(actor, "ira", "rage")
-        )
+        has_rage_feat = (b_lvl >= 1 or has_explicit_rage_feature(actor))
         if not has_rage_feat:
             _send_actor_error(player, actor, "Ira Barbarica richiede Barbaro Lv 1+.")
             return
         from common.feats_and_classes import _normalize_armor_category
         from common.item_modifiers import calculate_character_item_modifiers
-        max_rage = 99 if b_lvl >= 20 else (6 if b_lvl >= 17 else (5 if b_lvl >= 12 else (4 if b_lvl >= 6 else (3 if b_lvl >= 3 else 2))))
+        max_rage = compute_barbarian_rage_max(actor)
         err_rage = None
         had_conc = False
 
@@ -2356,10 +2354,15 @@ def handle_class_feature_request(data, player, game_state):
 
     # 3. Druid Natural Recovery (Lv 2+ Circolo della Terra, PHB p. 68)
     if feat in ("natural_recovery", "recupero_naturale", "recupero naturale"):
-        dr_l = entity_get_class_level(actor, "druido", "druid")
+        from common.character_schema import get_natural_recovery_druid_level
+        dr_l = get_natural_recovery_druid_level(actor)
         if dr_l < 2:
             if getattr(actor, "conn", None):
-                send_message(actor.conn, make_error_reply("Recupero Naturale richiede Druido Lv 2+."))
+                send_message(actor.conn, make_error_reply("Recupero Naturale richiede un Druido del Circolo della Terra (Lv 2+)."))
+            return
+        if fs.get("natural_recovery_used"):
+            if getattr(actor, "conn", None):
+                send_message(actor.conn, make_error_reply("Recupero Naturale già utilizzato oggi."))
             return
         if entity_find_resource(actor, "recupero naturale", "natural recovery") is None:
             fs.setdefault("custom_resources", []).append({"name": "Recupero Naturale", "current": 1, "max": 1, "reset_on": "long"})
@@ -2368,6 +2371,7 @@ def handle_class_feature_request(data, player, game_state):
             if getattr(actor, "conn", None):
                 send_message(actor.conn, make_error_reply("Recupero Naturale già utilizzato oggi."))
             return
+        fs["natural_recovery_used"] = True
         budget = max(1, (dr_l + 1) // 2)
         slots = fs.get("spell_slots", {})
         rec = []
@@ -2535,10 +2539,261 @@ def handle_class_feature_request(data, player, game_state):
                 sl_entry["current"] = int(sl_entry.get("current", 0)) + 1
             elif isinstance(sl_entry, list) and len(sl_entry) >= 2:
                 sl_entry[0] = int(sl_entry[0]) + 1
+            flex_map = fs.setdefault("flexible_casting_slots", {})
+            if isinstance(flex_map, dict):
+                flex_map[str(slot_l)] = max(0, int(flex_map.get(str(slot_l), 0) or 0)) + 1
             if getattr(game_state, "combat_active", False):
                 actor.bonus_action_used_this_turn = True
             msg = f"✨ [FONTE DI MAGIA] {actor.name} spende {cost_sp} Punti Stregoneria e crea 1 Slot di {slot_l}° livello ({new_c}/{mx} PS rimasti)!"
         broadcast(game_state, make_chat_broadcast("Sistema", msg))
+        broadcast(game_state, make_game_state(game_state.get_state_dict()))
+        return
+
+    # 6b. Dragonborn Breath Weapon (PHB p. 34 — racial combat ability, NOT a spell; TASK-050 authoritative AoE)
+    if feat in ("breath_weapon", "arma_a_soffio", "arma a soffio"):
+        from common.aoe_geometry import evaluate_aoe, get_dragonborn_breath_aoe_spec, normalize_shape_name
+        from common.character_schema import compute_dragonborn_breath_weapon_stats
+        from common.hex_utils import Hex, get_cover_between
+        from common.item_modifiers import get_effective_save_bonus_from_dict
+        from common.starter_equipment import resolve_character_racial_features
+        from common.subclass_and_race_rules import get_implicit_racial_resistances
+        import math
+        import random
+
+        if "breath_weapon" not in resolve_character_racial_features(actor):
+            _send_actor_error(player, actor, "Arma a Soffio richiede il privilegio razziale Draconide (PHB p. 34).")
+            return
+        err_bw = None
+        msg_bw = None
+        stat_updates = []
+
+        def _do_breath_locked():
+            nonlocal err_bw, msg_bw
+            if getattr(game_state, "combat_active", False) and getattr(actor, "has_acted_this_turn", False):
+                err_bw = "Hai già consumato la tua Azione principale in questo turno!"
+                return
+
+            bw_res = entity_find_resource(actor, "arma a soffio", "breath weapon")
+            if bw_res is None:
+                bw_res = {
+                    "name": "Arma a Soffio",
+                    "current": 1,
+                    "max": 1,
+                    "reset_on": "short",
+                    "origin": "racial",
+                    "racial_feature": "breath_weapon",
+                }
+                fs.setdefault("custom_resources", []).append(bw_res)
+            cur_avail = int(bw_res.get("current", 0) or 0)
+            mx_avail = int(bw_res.get("max", 1) or 1)
+            if cur_avail < 1:
+                err_bw = f"Arma a Soffio già utilizzata ({cur_avail}/{mx_avail}). Si ricarica con un Riposo Breve o Lungo."
+                return
+
+            bw_stats = compute_dragonborn_breath_weapon_stats(actor)
+            aoe_spec = get_dragonborn_breath_aoe_spec(actor)
+            cur_map = getattr(game_state, "current_map", None)
+            has_geom_keys = any(
+                k in data and data.get(k) is not None
+                for k in ("direction_deg", "direction", "angle_deg", "target_point", "target_hex", "origin", "area_shape", "shape")
+            )
+            use_vtt_geometry = isinstance(cur_map, dict) or has_geom_keys
+
+            aoe_res = None
+            target_entities = []
+            if use_vtt_geometry:
+                req_shape = data.get("area_shape") if data.get("area_shape") is not None else data.get("shape")
+                if req_shape is not None and str(req_shape).strip() != "":
+                    norm_req_shape = normalize_shape_name(req_shape)
+                    if norm_req_shape != aoe_spec["shape"]:
+                        err_bw = (
+                            f"Forma AoE non valida per Arma a Soffio ({bw_stats['ancestry']}): "
+                            f"attesa '{aoe_spec['shape']}', ricevuta '{req_shape}'."
+                        )
+                        return
+
+                actor_pos = getattr(actor, "position", None)
+                if not isinstance(actor_pos, (list, tuple)) or len(actor_pos) < 2:
+                    err_bw = "Posizione autorevole del personaggio non disponibile sulla mappa."
+                    return
+                try:
+                    auth_origin = (float(actor_pos[0]), float(actor_pos[1]))
+                except (TypeError, ValueError):
+                    err_bw = "Posizione autorevole del personaggio non valida."
+                    return
+
+                raw_origin = data.get("origin")
+                if raw_origin is not None:
+                    if not isinstance(raw_origin, (list, tuple)) or len(raw_origin) < 2:
+                        err_bw = "Origine AoE non valida."
+                        return
+                    try:
+                        req_oq, req_or = float(raw_origin[0]), float(raw_origin[1])
+                    except (TypeError, ValueError):
+                        err_bw = "Origine AoE non valida."
+                        return
+                    if not (math.isfinite(req_oq) and math.isfinite(req_or)) or math.hypot(req_oq - auth_origin[0], req_or - auth_origin[1]) > 1e-2:
+                        err_bw = "L'origine dell'Arma a Soffio deve coincidere con la posizione autorevole del personaggio."
+                        return
+
+                raw_dir = data.get("direction_deg")
+                if raw_dir is None:
+                    raw_dir = data.get("angle_deg")
+                if raw_dir is None:
+                    raw_dir = data.get("direction")
+                raw_tgt_pt = data.get("target_point")
+                if raw_tgt_pt is None:
+                    raw_tgt_pt = data.get("target_hex")
+
+                grid_type = cur_map.get("grid_type", "hex") if isinstance(cur_map, dict) else "hex"
+                walls = cur_map.get("walls", []) if isinstance(cur_map, dict) else []
+                doors = cur_map.get("doors", []) if isinstance(cur_map, dict) else []
+                actor_elev = float(getattr(actor, "elevation", 0) or 0)
+                max_dz = 5.0 if aoe_spec["shape"] == "line" else max(5.0, float(aoe_spec["length_ft"]) * 0.5 + 2.5)
+
+                def _eligible(ent):
+                    if getattr(ent, "hp", 0) <= 0:
+                        return False
+                    if getattr(ent, "in_pocket_dimension", False):
+                        return False
+                    if getattr(ent, "layer", "token") == "gm":
+                        return False
+                    conds = getattr(ent, "conditions", []) or []
+                    if any(is_condition_active(conds, c) for c in ("Morto", "Dead")):
+                        return False
+                    t_elev = float(getattr(ent, "elevation", 0) or 0)
+                    return abs(t_elev - actor_elev) <= max_dz + 1e-6
+
+                try:
+                    aoe_res = evaluate_aoe(
+                        shape=aoe_spec["shape"],
+                        origin=auth_origin,
+                        direction_deg=raw_dir if raw_dir is not None else None,
+                        target_point=raw_tgt_pt if raw_dir is None else None,
+                        length_ft=aoe_spec["length_ft"],
+                        width_ft=aoe_spec["width_ft"],
+                        cone_half_angle_deg=aoe_spec["cone_half_angle_deg"],
+                        grid_type=grid_type,
+                        candidates=getattr(game_state, "players", []),
+                        walls=walls,
+                        doors=doors,
+                        origin_entity=actor,
+                        include_origin_entity=False,
+                        candidate_filter=_eligible,
+                    )
+                except ValueError as exc:
+                    err_bw = f"Direzione Arma a Soffio non valida: {exc}"
+                    return
+                target_entities = list(aoe_res.affected_entities)
+            else:
+                # Mapless theater-of-the-mind fallback (preserves TASK-049 mapless unit tests)
+                raw_targets = data.get("targets") if isinstance(data.get("targets"), list) else []
+                if not raw_targets and data.get("target_name"):
+                    raw_targets = [data.get("target_name")]
+                seen_names = set()
+                for t_nm in raw_targets:
+                    tgt = game_state.find_player(t_nm)
+                    if not tgt or tgt.name in seen_names:
+                        continue
+                    seen_names.add(tgt.name)
+                    target_entities.append(tgt)
+
+            # All validation passed — consume resource and action atomically
+            ok_bw, cur_bw, mx_bw = entity_spend_resource(actor, ("arma a soffio", "breath weapon"), 1)
+            if not ok_bw:
+                err_bw = f"Arma a Soffio già utilizzata ({cur_bw}/{mx_bw}). Si ricarica con un Riposo Breve o Lungo."
+                return
+            if getattr(game_state, "combat_active", False):
+                actor.has_acted_this_turn = True
+
+            n_dice = int(bw_stats["damage_dice"].split("d")[0])
+            dmg_rolls = [random.randint(1, 6) for _ in range(n_dice)]
+            raw_dmg = sum(dmg_rolls)
+            outcomes = []
+            dmg_type_l = bw_stats["damage_type"].lower()
+            dmg_type_en_l = bw_stats["damage_type_en"].lower()
+            save_ab = bw_stats["save_ability"]
+            grid_type = cur_map.get("grid_type", "hex") if isinstance(cur_map, dict) else "hex"
+            half_cover = cur_map.get("half_cover", []) if isinstance(cur_map, dict) else []
+            three_quarters = cur_map.get("three_quarters_cover", []) if isinstance(cur_map, dict) else []
+
+            for tgt in target_entities:
+                t_fs = getattr(tgt, "full_sheet", None)
+                save_mod = int(get_effective_save_bonus_from_dict(t_fs if isinstance(t_fs, dict) else tgt, save_ab))
+                cov_bonus = 0
+                if isinstance(cur_map, dict) and save_ab.upper() == "DES" and (half_cover or three_quarters):
+                    a_pos = getattr(actor, "position", None)
+                    t_pos = getattr(tgt, "position", None)
+                    if isinstance(a_pos, (list, tuple)) and len(a_pos) >= 2 and isinstance(t_pos, (list, tuple)) and len(t_pos) >= 2:
+                        o_h = Hex(int(round(float(a_pos[0]))), int(round(float(a_pos[1]))))
+                        t_h = Hex(int(round(float(t_pos[0]))), int(round(float(t_pos[1]))))
+                        cov_bonus, _ = get_cover_between(o_h, t_h, half_cover, three_quarters, None, grid_type=grid_type)
+                        save_mod += cov_bonus
+
+                d20 = random.randint(1, 20)
+                saved = (d20 + save_mod) >= bw_stats["save_dc"]
+                dmg_applied = raw_dmg // 2 if saved else raw_dmg
+
+                t_imm = [str(x).lower() for x in (list(getattr(tgt, "damage_immunities", []) or []) + (list(t_fs.get("damage_immunities", []) or []) if isinstance(t_fs, dict) else []))]
+                t_res = [
+                    str(x).lower()
+                    for x in (
+                        list(getattr(tgt, "damage_resistances", []) or [])
+                        + (list(t_fs.get("damage_resistances", []) or []) if isinstance(t_fs, dict) else [])
+                        + list(get_implicit_racial_resistances(tgt) or [])
+                    )
+                ]
+                t_vul = [str(x).lower() for x in (list(getattr(tgt, "damage_vulnerabilities", []) or []) + (list(t_fs.get("damage_vulnerabilities", []) or []) if isinstance(t_fs, dict) else []))]
+                if any(k in t_imm for k in (dmg_type_l, dmg_type_en_l)):
+                    dmg_applied = 0
+                elif any(k in t_res for k in (dmg_type_l, dmg_type_en_l)):
+                    dmg_applied //= 2
+                elif any(k in t_vul for k in (dmg_type_l, dmg_type_en_l)):
+                    dmg_applied *= 2
+
+                # Absorb Temp HP first (PHB p. 198), then subtract remaining damage from HP
+                cur_temp = max(0, int(getattr(tgt, "temp_hp", 0) or 0))
+                temp_absorbed = min(cur_temp, dmg_applied)
+                hp_dmg = dmg_applied - temp_absorbed
+                tgt.temp_hp = cur_temp - temp_absorbed
+                tgt.hp = max(0, int(getattr(tgt, "hp", 0) or 0) - hp_dmg)
+                if isinstance(t_fs, dict):
+                    t_fs["temp_hp"] = tgt.temp_hp
+                    t_fs["hp_current"] = tgt.hp
+                    t_fs["hp"] = tgt.hp
+                stat_updates.append(
+                    make_player_stats_update(
+                        tgt.name,
+                        tgt.hp,
+                        tgt.max_hp,
+                        getattr(tgt, "initiative", 0),
+                        list(getattr(tgt, "conditions", []) or []),
+                        tgt.temp_hp,
+                    )
+                )
+                cov_note = f", cop +{cov_bonus}" if cov_bonus > 0 else ""
+                outcomes.append(
+                    f"{tgt.name}: TS {save_ab} {d20}+{save_mod}={d20+save_mod}{cov_note} ({'Riuscito' if saved else 'Fallito'}) -> -{dmg_applied} PF"
+                )
+            dir_note = f" [dir {aoe_res.direction_deg:.0f}°]" if aoe_res is not None else ""
+            tgt_txt = (" | " + "; ".join(outcomes)) if outcomes else " | Nessun bersaglio nell'area."
+            msg_bw = (
+                f"🐲 [ARMA A SOFFIO - {bw_stats['ancestry']}] {actor.name} esala {bw_stats['damage_type']} "
+                f"({bw_stats['area_it']}{dir_note})! {bw_stats['damage_dice']}={raw_dmg} ({dmg_rolls}) | "
+                f"TS {save_ab} CD {bw_stats['save_dc']} (dimezza) [{cur_bw}/{mx_bw}]{tgt_txt}"
+            )
+
+        if lock:
+            with lock:
+                _do_breath_locked()
+        else:
+            _do_breath_locked()
+        if err_bw:
+            _send_actor_error(player, actor, err_bw)
+            return
+        for upd in stat_updates:
+            broadcast(game_state, upd)
+        broadcast(game_state, make_chat_broadcast("Sistema", msg_bw))
         broadcast(game_state, make_game_state(game_state.get_state_dict()))
         return
 

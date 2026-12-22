@@ -552,8 +552,15 @@ class DMPlayerSheetViewer(tk.Toplevel):
         self._commit_tabletop_change(f"🛡️ [Tavolo] {self.player_name} ottiene {new_temp} PF Temporanei.")
 
     def _apply_ac(self, new_ac: int):
-        val = max(1, min(40, int(new_ac)))
+        if isinstance(new_ac, bool):
+            return
+        try:
+            parsed = int(new_ac)
+        except (ValueError, TypeError):
+            return
+        val = max(1, min(40, parsed))
         self.sheet["ac"] = val
+        self.sheet["armor_class"] = val
         self._commit_tabletop_change(f"🛡️ [Tavolo] CA di {self.player_name} aggiornata a {val}.")
 
     def _adjust_death_save(self, key: str, delta: int):

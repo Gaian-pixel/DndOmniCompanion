@@ -908,28 +908,10 @@ def _dispatch_optional_rule_action_locked(action: str, data: dict, player: Any, 
             fs = {}
             actor.full_sheet = fs
         if trait == "breath_weapon":
-            from common.dnd5e_tables import entity_find_resource, entity_spend_resource
-            if entity_find_resource(actor, "soffio draconico", "breath weapon") is None:
-                fs.setdefault("custom_resources", []).append({"name": "Soffio Draconico", "current": 1, "max": 1, "reset_on": "short"})
-            ok, nc, mx = entity_spend_resource(actor, ("soffio draconico", "breath weapon"), 1)
-            if not ok:
-                if getattr(actor, "conn", None):
-                    send_message(actor.conn, make_error_reply("Soffio Draconico già utilizzato fino al prossimo Riposo Breve o Lungo."))
-                return
-            dice_n = 2 if lvl < 6 else (3 if lvl < 11 else (4 if lvl < 16 else 5))
-            dc = 8 + entity_get_attr_mod(actor, "COS") + ((lvl - 1) // 4 + 2)
-            dmg_r = roll_dice(f"{dice_n}d6")
-            actor.has_acted_this_turn = True
-            msg = f"🐉 [SOFFIO DRACONICO - CD {dc} DES] {actor.name} esala energia draconica per {dmg_r['total']} ({dice_n}d6) danni! ({nc}/{mx} usi)"
-            if target and target is not actor:
-                con_or_dex = get_effective_save_bonus_from_dict(target, "DES")
-                sr = roll_dice(f"1d20{'+' if con_or_dex >= 0 else ''}{con_or_dex}")["total"]
-                raw = (dmg_r["total"] // 2) if sr >= dc else dmg_r["total"]
-                from server.rules.combat import apply_damage
-                fd, _, _, _ = apply_damage(target, raw, damage_type=str(data.get("damage_type", "Fuoco")), game_state=game_state)
-                msg += f" -> {target.name} TS DES {sr}: {fd} danni!"
-            broadcast(game_state, make_chat_broadcast("Sistema", msg))
-            broadcast(game_state, make_game_state(game_state.get_state_dict()))
+            from server.rules.class_abilities import handle_class_feature_request
+            fwd = dict(data) if isinstance(data, dict) else {}
+            fwd["feature"] = "breath_weapon"
+            handle_class_feature_request(fwd, player, game_state)
             return
         if trait == "healing_hands":
             from common.dnd5e_tables import entity_find_resource, entity_spend_resource

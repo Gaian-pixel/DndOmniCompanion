@@ -382,7 +382,7 @@ def _get_spell_action_cost_type(spell: dict, metamagic_key: str = "") -> str:
 
 
 class CharacterSheetFrame(ttk.Frame):
-    def __init__(self, master, character, manager, on_save_callback=None, roll_callback=None, trade_callback=None, give_gold_callback=None, players_list_callback=None, attack_callback=None, long_rest_callback=None, custom_spell_request_callback=None, request_currency_callback=None, request_item_callback=None, is_connected=False, request_journal_approval_callback=None, on_close_callback=None, on_detach_callback=None, on_dock_callback=None, is_overlay=False, network=None, cast_spell_callback=None, combat_active=False, **kwargs):
+    def __init__(self, master, character, manager, on_save_callback=None, roll_callback=None, trade_callback=None, give_gold_callback=None, players_list_callback=None, attack_callback=None, long_rest_callback=None, custom_spell_request_callback=None, request_currency_callback=None, request_item_callback=None, is_connected=False, request_journal_approval_callback=None, on_close_callback=None, on_detach_callback=None, on_dock_callback=None, is_overlay=False, network=None, cast_spell_callback=None, combat_active=False, breath_weapon_callback=None, **kwargs):
         super().__init__(master, **kwargs)
         self.character = character
         self.manager = manager
@@ -400,6 +400,7 @@ class CharacterSheetFrame(ttk.Frame):
         self.is_connected = is_connected
         self.network = network
         self.combat_active = bool(combat_active)
+        self.breath_weapon_callback = breath_weapon_callback
         self.default_font = ("Georgia", 10)
         self.initial_currency = {}
         self.request_journal_approval_callback = request_journal_approval_callback
@@ -1985,6 +1986,30 @@ class CharacterSheetFrame(ttk.Frame):
             ttk.Button(row, text="-", width=2, command=make_adjust(idx, -1)).pack(side=tk.LEFT, padx=1)
             val_lbl.pack(side=tk.LEFT, padx=2)
             ttk.Button(row, text="+", width=2, command=make_adjust(idx, 1)).pack(side=tk.LEFT, padx=1)
+            if str(res.get("racial_feature", "")).strip().lower() == "breath_weapon" or str(r_name).strip().lower() in ("arma a soffio", "breath weapon"):
+                def _use_breath_weapon_btn():
+                    if getattr(self, "is_connected", False):
+                        if callable(getattr(self, "breath_weapon_callback", None)):
+                            self.breath_weapon_callback(self.character)
+                            return
+                        if getattr(self, "network", None):
+                            from common.protocol import make_class_feature_request
+                            self.network.send(make_class_feature_request("breath_weapon"))
+                            return
+                    out = self.character.use_breath_weapon()
+                    if not out.get("ok"):
+                        messagebox.showwarning("Arma a Soffio", out.get("reason", "Impossibile usare Arma a Soffio."), parent=self)
+                        return
+                    msg_bw = (
+                        f"🐲 [ARMA A SOFFIO - {out['ancestry']}] {self.character.name} esala {out['damage_type']} "
+                        f"({out['area_it']})! Danni: {out['total']} ({out['damage_dice']}: {out['rolls']}) | "
+                        f"TS {out['save_ability']} CD {out['save_dc']} (dimezza)."
+                    )
+                    if self.roll_callback:
+                        self.roll_callback("0d0", msg_bw)
+                    self._persist_and_sync_sheet()
+                    self.refresh_custom_resources_ui()
+                ttk.Button(row, text="🐲 Usa Soffio", command=_use_breath_weapon_btn, style="Gold.TButton").pack(side=tk.LEFT, padx=4)
             ttk.Button(row, text="🗑", width=2, command=make_delete(idx)).pack(side=tk.RIGHT, padx=2)
 
     def add_custom_resource_dialog(self):
@@ -3002,7 +3027,22 @@ class CharacterSheetFrame(ttk.Frame):
             mods.get("bonus_ac", 0) != 0 or
             mods.get("special_ac_base") is not None
         )
-        if has_defense_items or force_ac_recalc or not is_loading:
+        if getattr(self, "is_connected", False) and is_loading and not force_ac_recalc:
+            if hasattr(self, "ac_var"):
+                from common.srd_offline import normalize_ac_value
+                self.ac_var.set(normalize_ac_value(getattr(self.character, "ac", 10)))
+        elif getattr(self, "is_connected", False) and not force_ac_recalc and hasattr(self, "_baseline_equip_ac"):
+            from common.item_modifiers import compute_effective_ac
+            curr_eq_ac = compute_effective_ac(self.character, mods)
+            if curr_eq_ac != self._baseline_equip_ac and hasattr(self.character, "recalculate_ac"):
+                new_ac = self.character.recalculate_ac()
+                self._baseline_equip_ac = curr_eq_ac
+                if hasattr(self, "ac_var"):
+                    self.ac_var.set(new_ac)
+            elif hasattr(self, "ac_var"):
+                from common.srd_offline import normalize_ac_value
+                self.ac_var.set(normalize_ac_value(getattr(self.character, "ac", 10)))
+        elif has_defense_items or force_ac_recalc or not is_loading:
             if hasattr(self.character, "recalculate_ac"):
                 new_ac = self.character.recalculate_ac()
                 if hasattr(self, "ac_var"):
@@ -3289,15 +3329,24 @@ class CharacterSheetFrame(ttk.Frame):
             except Exception:
                 pass
         if hasattr(self, "refresh_inventory_grid"):
+            prev_loading = getattr(self, "_loading_data", False)
+            self._loading_data = True
             try:
                 self.refresh_inventory_grid()
             except Exception:
                 pass
+            finally:
+                self._loading_data = prev_loading
         if hasattr(self, "_update_vitals_display"):
             try:
                 self._update_vitals_display()
             except Exception:
                 pass
+        try:
+            from common.item_modifiers import compute_effective_ac
+            self._baseline_equip_ac = compute_effective_ac(self.character)
+        except Exception:
+            pass
 
     def refresh_spell_list(self):
         SpellsPanel.refresh_spell_list(self)
@@ -3451,7 +3500,7 @@ class CharacterSheetFrame(ttk.Frame):
         btn_frame = ttk.Frame(win)
         btn_frame.pack(fill=tk.X, pady=10)
         
-        spell_stats = SpellsPanel.calculate_spell_stats(self.character) if hasattr(self, "character") else {"dc": 10, "attack_bonus": 2, "attack_str": "+2"}
+        spell_stats = SpellsPanel.calculate_spell_stats(self.character, spell=spell) if hasattr(self, "character") else {"dc": 10, "attack_bonus": 2, "attack_str": "+2"}
 
         def do_cast():
             from common.feats_and_classes import check_spell_material_components, parse_spell_duration_rounds
@@ -3845,6 +3894,8 @@ class CharacterSheetFrame(ttk.Frame):
 
     def recover_spell_slots(self):
         if messagebox.askyesno("Riposo Lungo", "Recuperare tutti gli slot incantesimo e la salute?"):
+            if hasattr(self, "character") and hasattr(self.character, "flexible_casting_slots"):
+                self.character.flexible_casting_slots = {}
             for lvl, vars_ in self.slot_vars.items():
                 vars_["current"].set(vars_["max"].get())
             self.hp_cur_var.set(self.hp_max_var.get())
@@ -4018,6 +4069,11 @@ class CharacterSheetFrame(ttk.Frame):
         self.update_skill_modifiers()
         self._suppress_weight_sync = False
         self.calculate_total_weight()
+        try:
+            from common.item_modifiers import compute_effective_ac
+            self._baseline_equip_ac = compute_effective_ac(self.character)
+        except Exception:
+            pass
         if hasattr(self, "_update_vitals_display"):
             self._update_vitals_display()
         self._initial_text_fields = {
@@ -5349,18 +5405,33 @@ class CharacterSheetFrame(ttk.Frame):
             if currency_blocked:
                 messagebox.showwarning("Valuta Bloccata", _t("msg_currency_locked_online"), parent=self)
                 
-            # Salva slot incantesimi (i massimi sono protetti, gli attuali sono limitati a [0, max])
+            # Salva slot incantesimi (i massimi sono protetti, gli attuali includono eventuali slot temporanei di Fonte di Magia)
             if not hasattr(self.character, "spell_slots"):
                 self.character.spell_slots = {}
+            flex_map = getattr(self.character, "flexible_casting_slots", None)
+            if not isinstance(flex_map, dict):
+                flex_map = {}
+                self.character.flexible_casting_slots = flex_map
             for lvl, vars_ in self.slot_vars.items():
                 existing_slot = self.character.spell_slots.get(lvl, {})
                 if isinstance(existing_slot, dict):
                     auth_max = int(existing_slot.get("max", vars_["max"].get()) or 0)
+                    existing_cur = int(existing_slot.get("current", 0) or 0)
                 elif isinstance(existing_slot, list) and len(existing_slot) >= 2:
                     auth_max = int(existing_slot[1] or 0)
+                    existing_cur = int(existing_slot[0] or 0)
                 else:
                     auth_max = 0
-                cur_slot = max(0, min(auth_max, int(vars_["current"].get() or 0)))
+                    existing_cur = 0
+                temp_cnt = max(0, int(flex_map.get(lvl, 0) or 0))
+                allowed_cur_max = max(auth_max + temp_cnt, existing_cur if temp_cnt > 0 else auth_max)
+                cur_slot = max(0, min(allowed_cur_max, int(vars_["current"].get() or 0)))
+                if temp_cnt > 0 and cur_slot < existing_cur:
+                    new_temp = min(max(0, temp_cnt - (existing_cur - cur_slot)), cur_slot)
+                    if new_temp > 0:
+                        flex_map[lvl] = new_temp
+                    else:
+                        flex_map.pop(lvl, None)
                 vars_["max"].set(auth_max)
                 vars_["current"].set(cur_slot)
                 self.character.spell_slots[lvl] = {"max": auth_max, "current": cur_slot}
@@ -5698,10 +5769,18 @@ class CharacterSheetFrame(ttk.Frame):
     def refresh_weapons_list(self):
         CombatPanel.refresh_weapons_list(self)
 
-    def execute_targeted_attack(self, weapon, total_txc, dmg_str, is_bonus_action=False):
+    def execute_targeted_attack(self, weapon, total_txc, dmg_str, is_bonus_action=False, is_offhand=False):
         if getattr(self, "attack_callback", None):
             w_name = weapon.get("name", "Arma")
             d_type = weapon.get("damage_type", "Tagliente")
+            from common.item_modifiers import get_weapon_effective_grip_and_dice, validate_weapon_attack_hand_occupancy
+            eff_grip, _ = get_weapon_effective_grip_and_dice(self.character, weapon)
+            ok_hands, reason_hands = validate_weapon_attack_hand_occupancy(
+                self.character, weapon, grip=eff_grip, is_offhand=is_offhand
+            )
+            if not ok_hands:
+                messagebox.showwarning("Mani Occupate", reason_hands, parent=self)
+                return
             _ammo_decremented_locally = False
             if hasattr(self, "character") and hasattr(self.character, "find_ammunition"):
                 ammo_item, _ = self.character.find_ammunition(w_name, include_empty=True)
@@ -5734,6 +5813,11 @@ class CharacterSheetFrame(ttk.Frame):
                 extra_attack_args["ammo_item_name"] = str(ammo_item.get("name", ""))
             if is_bonus_action:
                 extra_attack_args["is_bonus_action"] = True
+            if is_offhand:
+                extra_attack_args["is_offhand"] = True
+            extra_attack_args["grip"] = eff_grip
+            if eff_grip == "2h":
+                extra_attack_args["is_two_handed"] = True
             if hasattr(self, "adv_dis_var"):
                 try:
                     adv_val = str(self.adv_dis_var.get() or "").strip().lower()
@@ -5821,8 +5905,15 @@ class CharacterSheetFrame(ttk.Frame):
             if sent:
                 messagebox.showinfo("Richiesta Inviata", f"Richiesta di rimozione per '{w_name}' inviata al Master!", parent=self)
 
-    def execute_weapon_attack(self, weapon, total_txc):
+    def execute_weapon_attack(self, weapon, total_txc, is_offhand=False):
         import random
+        from common.item_modifiers import validate_weapon_attack_hand_occupancy
+        ok_hands, reason_hands = validate_weapon_attack_hand_occupancy(
+            self.character, weapon, is_offhand=is_offhand
+        )
+        if not ok_hands:
+            messagebox.showwarning("Mani Occupate", reason_hands, parent=self)
+            return
         if getattr(self.character, "has_inspiration", False):
             if messagebox.askyesno("Usa Ispirazione", "Possiedi l'Ispirazione! Vuoi spenderla per ottenere VANTAGGIO a questo attacco?", parent=self):
                 self.character.has_inspiration = False
@@ -5923,9 +6014,17 @@ class CharacterSheetFrame(ttk.Frame):
         else:
             messagebox.showinfo("Attacco Eseguito", msg)
 
-    def execute_weapon_damage(self, weapon, dmg_mod):
+    def execute_weapon_damage(self, weapon, dmg_mod, is_offhand=False):
         import random, re
-        dice_expr = weapon.get("damage_dice", "1d8")
+        from common.item_modifiers import get_weapon_effective_grip_and_dice, validate_weapon_attack_hand_occupancy
+        eff_grip, eff_dice = get_weapon_effective_grip_and_dice(self.character, weapon)
+        ok_hands, reason_hands = validate_weapon_attack_hand_occupancy(
+            self.character, weapon, grip=eff_grip, is_offhand=is_offhand
+        )
+        if not ok_hands:
+            messagebox.showwarning("Mani Occupate", reason_hands, parent=self)
+            return
+        dice_expr = eff_dice
         is_crit = weapon.pop("_last_crit", False)
         
         m = re.match(r"(\d+)d(\d+)", dice_expr)
@@ -5942,18 +6041,7 @@ class CharacterSheetFrame(ttk.Frame):
         rolls = [random.randint(1, die_sides) for _ in range(num_dice)]
         gwf_note = ""
         if hasattr(self.character, "has_great_weapon_fighting") and self.character.has_great_weapon_fighting():
-            w_meta = (str(weapon.get("type", "")) + " " + str(weapon.get("name", ""))).lower()
-            is_two_handed_or_versatile = any(
-                k in w_meta
-                for k in (
-                    "due mani", "two-handed", "versatile", "pesante", "heavy",
-                    "spadone", "greatsword", "bipenne", "greataxe", "maglio", "maul",
-                    "alabarda", "halberd", "falcione", "glaive", "picca", "pike",
-                    "spada lunga", "longsword", "bastone ferrato", "quarterstaff",
-                    "martello da guerra", "warhammer", "ascia da battaglia", "battleaxe"
-                )
-            )
-            if is_two_handed_or_versatile:
+            if eff_grip == "2h":
                 rerolled_any = False
                 for i_r, val_r in enumerate(rolls):
                     if val_r in (1, 2):
@@ -6177,6 +6265,7 @@ class CharacterSheetUI(tk.Toplevel):
         network=None,
         cast_spell_callback=None,
         combat_active=False,
+        breath_weapon_callback=None,
     ):
         super().__init__(master)
         self.title(f"{_t('sheet_title')} - {character.name}")
@@ -6207,6 +6296,7 @@ class CharacterSheetUI(tk.Toplevel):
             network=network,
             cast_spell_callback=cast_spell_callback,
             combat_active=combat_active,
+            breath_weapon_callback=breath_weapon_callback,
         )
         self._sheet_frame_internal.pack(fill=tk.BOTH, expand=True)
         self.protocol("WM_DELETE_WINDOW", self._on_window_close)
@@ -6418,7 +6508,8 @@ class WeaponDialog(tk.Toplevel):
             "damage_dice": self.dice_var.get().strip(),
             "damage_type": self.dmg_type_var.get().strip(),
             "bonus": _safe_int_var(self.bonus_var, 0),
-            "proficient": bool(self.prof_var.get())
+            "proficient": bool(self.prof_var.get()),
+            "proficient_override": bool(self.prof_var.get()),
         }
         if self.on_save_callback:
             self.on_save_callback(data)

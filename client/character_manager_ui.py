@@ -718,7 +718,15 @@ class CharacterManagerFrame(tk.Frame):
 
         weapons_count = len(getattr(char, "weapons", []))
         spells_count = len(getattr(char, "spellbook", []))
-        inv_count = sum(1 for it in getattr(char, "inventory_grid", []) if it) + len(getattr(char, "inventory", []))
+        grid_items = [
+            it for it in (getattr(char, "inventory_grid", []) or [])
+            if isinstance(it, dict) and int(it.get("qty", 1) if it.get("qty") is not None else 1) > 0
+        ]
+        if grid_items:
+            inv_count = len(grid_items)
+        else:
+            legacy_inv = getattr(char, "inventory", []) or []
+            inv_count = len(legacy_inv) if isinstance(legacy_inv, list) else (1 if str(legacy_inv).strip() else 0)
         widgets["summary_lbl"].config(
             text=_t("char_manager_summary_counts", weapons=weapons_count, spells=spells_count, items=inv_count)
         )

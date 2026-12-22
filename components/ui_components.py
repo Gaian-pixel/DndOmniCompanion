@@ -160,6 +160,8 @@ class HexMapCanvas(tk.Canvas):
         self.interaction_override_mode = False
         self.aoe_preview_params = None
         self._last_aoe_preview_hex = None
+        self._last_aoe_preview_world_ft = None
+        self._last_aoe_preview_result = None
         self._suppress_rclick_menu = False
         self._hover_interactive_cursor = False
         
@@ -590,6 +592,8 @@ class HexMapCanvas(tk.Canvas):
         if getattr(self, "aoe_preview_params", None) is not None:
             self.aoe_preview_params = None
             self._last_aoe_preview_hex = None
+            self._last_aoe_preview_world_ft = None
+            self._last_aoe_preview_result = None
             self.delete("aoe_preview")
             changed = True
         if changed:
@@ -1226,10 +1230,16 @@ class HexMapCanvas(tk.Canvas):
         world_y = (event.y - self.pan_offset_y) / self.zoom_level
         hovered_hex = self.hex_layout.pixel_to_hex((world_x, world_y))
         self._last_hover_hex = hovered_hex
+        aoe_p = getattr(self, "aoe_preview_params", None)
+        is_tactical_aoe = isinstance(aoe_p, dict) and aoe_p.get("engine") == "tactical_aoe"
+        if is_tactical_aoe:
+            hover_ft = self.screen_to_world_feet(event.x, event.y)
+            self._last_aoe_preview_world_ft = hover_ft
+            self._draw_aoe_preview(hovered_hex, hover_world_ft=hover_ft)
         if hovered_hex != getattr(self, "_last_coord_hud_hex", None):
             self._last_coord_hud_hex = hovered_hex
             self._update_coord_hud(hovered_hex)
-            if getattr(self, "aoe_preview_params", None):
+            if aoe_p and not is_tactical_aoe:
                 self._draw_aoe_preview(hovered_hex)
             self._update_interactive_hover_cursor(hovered_hex)
         
@@ -1465,6 +1475,21 @@ class HexMapCanvas(tk.Canvas):
         self._ruler_start_hex = None
         self._ruler_current_hex = None
 
+        if not suppress_menu and not was_dragged and not getattr(self, "ruler_mode", False):
+            aoe_p = getattr(self, "aoe_preview_params", None)
+            if isinstance(aoe_p, dict) and aoe_p.get("cancel_on_right_click"):
+                self.aoe_preview_params = None
+                self._last_aoe_preview_hex = None
+                self._last_aoe_preview_world_ft = None
+                self._last_aoe_preview_result = None
+                self.delete("aoe_preview")
+                try:
+                    self.config(cursor="")
+                except Exception:
+                    pass
+                self._notify_tool_mode_changed("escape")
+                self.redraw()
+                return
         if not suppress_menu and not was_dragged and not getattr(self, "ruler_mode", False) and callable(getattr(self, "on_hex_right_click_callback", None)):
             if start_hex is None and getattr(self, "hex_layout", None):
                 world_x = (event.x - self.pan_offset_x) / self.zoom_level
@@ -1645,12 +1670,207 @@ class HexMapCanvas(tk.Canvas):
             except Exception:
                 pass
 
-    def _draw_aoe_preview(self, hover_hex=None):
+    def _canvas_world_px_per_foot(self, grid_type=None, hex_size=None) -> float:
+        """Conversion factor from canonical world-feet to unzoomed canvas world pixels."""
+        from common.aoe_geometry import get_canvas_world_px_per_foot
+        active_map_data = getattr(self, "map_data", None)
+        g_type = grid_type if grid_type is not None else (active_map_data.get("grid_type", "hex") if isinstance(active_map_data, dict) else "hex")
+        hs = hex_size if hex_size is not None else (active_map_data.get("hex_size", 30) if isinstance(active_map_data, dict) else 30)
+        return get_canvas_world_px_per_foot(g_type, hex_size=hs)
+
+    def screen_to_world_feet(self, screen_x: float, screen_y: float):
+        """Convert canvas screen pixel `(screen_x, screen_y)` to canonical world-feet `(x_ft, y_ft)`."""
+        z = max(1e-6, float(getattr(self, "zoom_level", 1.0) or 1.0))
+        wx = (float(screen_x) - float(getattr(self, "pan_offset_x", 0.0) or 0.0)) / z
+        wy = (float(screen_y) - float(getattr(self, "pan_offset_y", 0.0) or 0.0)) / z
+        px_per_ft = self._canvas_world_px_per_foot()
+        return (wx / px_per_ft, wy / px_per_ft)
+
+    def world_feet_to_screen(self, x_ft: float, y_ft: float):
+        """Convert canonical world-feet `(x_ft, y_ft)` to canvas screen pixel `(sx, sy)`."""
+        px_per_ft = self._canvas_world_px_per_foot()
+        z = float(getattr(self, "zoom_level", 1.0) or 1.0)
+        sx = (float(x_ft) * px_per_ft) * z + float(getattr(self, "pan_offset_x", 0.0) or 0.0)
+        sy = (float(y_ft) * px_per_ft) * z + float(getattr(self, "pan_offset_y", 0.0) or 0.0)
+        return (sx, sy)
+
+    def evaluate_active_aoe_preview(self, hover_world_ft=None, hover_hex=None):
+        """
+        Evaluate the active `tactical_aoe` preview using `common.aoe_geometry.evaluate_aoe()`.
+        Filters candidates through `_is_token_visible_to_viewer()` so non-DM previews never leak
+        hidden/GM-layer/FoW-concealed enemies before firing.
+        """
+        params = getattr(self, "aoe_preview_params", None)
+        if not isinstance(params, dict):
+            return None
+        from common.aoe_geometry import evaluate_aoe, map_coord_to_world_feet
+
+        active_map_data = getattr(self, "map_data", None) if isinstance(getattr(self, "map_data", None), dict) else {}
+        grid_type = active_map_data.get("grid_type", "hex")
+        origin = params.get("origin") or [0, 0]
+        origin_name = params.get("origin_entity_name")
+        players_map = getattr(self, "players_data", None) or {}
+
+        is_dm = self._effective_is_dm()
+        fow_active = bool(getattr(self, "fow_enabled", False) or active_map_data.get("fow_enabled", False))
+        visible_now = getattr(self, "visible_hexes", set()) if fow_active else set()
+
+        origin_entity = None
+        if origin_name and origin_name in players_map and isinstance(players_map[origin_name], dict):
+            origin_entity = dict(players_map[origin_name])
+            origin_entity.setdefault("name", origin_name)
+
+        candidates = []
+        for nm, pdata in players_map.items():
+            if not self._is_token_visible_to_viewer(nm, pdata, is_dm=is_dm, fow_active=fow_active, visible=visible_now):
+                continue
+            if isinstance(pdata, dict):
+                if pdata.get("hp", 1) <= 0 and pdata.get("max_hp", 1) > 0:
+                    continue
+                if any(is_condition_active(pdata.get("conditions", []) or [], c) for c in ("Morto", "Dead")):
+                    continue
+                ent = dict(pdata)
+                ent.setdefault("name", nm)
+            else:
+                ent = {"name": nm, "position": list(pdata) if isinstance(pdata, (list, tuple)) else [0, 0]}
+            candidates.append(ent)
+
+        target_w_ft = hover_world_ft if hover_world_ft is not None else getattr(self, "_last_aoe_preview_world_ft", None)
+        target_pt = None
+        if target_w_ft is None:
+            th = hover_hex if hover_hex is not None else getattr(self, "_last_aoe_preview_hex", None)
+            if th is None:
+                th = getattr(self, "_last_hover_hex", None)
+            if th is not None:
+                target_pt = [th.q, th.r]
+                target_w_ft = map_coord_to_world_feet(target_pt, grid_type=grid_type)
+
+        if target_w_ft is None and params.get("direction_deg") is None:
+            return None
+
+        try:
+            res = evaluate_aoe(
+                shape=params.get("shape") or params.get("type") or "cone",
+                origin=origin,
+                direction_deg=params.get("direction_deg") if target_w_ft is None else None,
+                target_world_ft=target_w_ft,
+                target_point=target_pt if target_w_ft is None else None,
+                length_ft=float(params.get("length_ft", 15.0) or 15.0),
+                width_ft=float(params.get("width_ft", 5.0) or 5.0),
+                cone_half_angle_deg=float(params.get("cone_half_angle_deg", 30.0) or 30.0),
+                grid_type=grid_type,
+                candidates=candidates,
+                walls=active_map_data.get("walls", []),
+                doors=active_map_data.get("doors", []),
+                origin_entity=origin_entity,
+                include_origin_entity=False,
+            )
+            self._last_aoe_preview_result = res
+            return res
+        except ValueError:
+            self._last_aoe_preview_result = None
+            return None
+
+    def _draw_aoe_preview(self, hover_hex=None, hover_world_ft=None):
         """Disegna l'anteprima AoE prima del click di conferma."""
         self.delete("aoe_preview")
         params = getattr(self, "aoe_preview_params", None)
         if not isinstance(params, dict) or not getattr(self, "hex_layout", None):
             return
+        if params.get("engine") == "tactical_aoe":
+            if hover_hex is not None:
+                self._last_aoe_preview_hex = hover_hex
+            if hover_world_ft is not None:
+                self._last_aoe_preview_world_ft = hover_world_ft
+            res = self.evaluate_active_aoe_preview(hover_world_ft=hover_world_ft, hover_hex=hover_hex)
+            if res is None:
+                # Mostra solo il banner informativo se il cursore è esattamente sull'origine
+                try:
+                    cfg_w = int(self.cget("width") or 0)
+                except Exception:
+                    cfg_w = 0
+                cw = max(self.winfo_width(), cfg_w, 400)
+                banner_txt = f"{params.get('label', 'AoE')} • Muovi il cursore per scegliere la direzione | DX/ESC: Annulla"
+                box_hw = min(cw * 0.48, max(220, len(banner_txt) * 3.8 + 20))
+                bx = max(box_hw + 8, min(cw - box_hw - 8, cw / 2))
+                self.create_rectangle(bx - box_hw, 74, bx + box_hw, 100, fill="#0F172A", outline="#F59E0B", width=1.5, tags="aoe_preview")
+                self.create_text(bx, 87, text=banner_txt, fill="#FDE68A", font=("Segoe UI", 9, "bold"), tags="aoe_preview")
+                return
+
+            color = params.get("color", "#F97316") or "#F97316"
+            # 1. Evidenzia celle colpite su griglia hex/square
+            if res.grid_type != "gridless":
+                for q, r in res.affected_cells:
+                    corners = self.hex_layout.hex_corners(Hex(q, r))
+                    sc = [(cx * self.zoom_level + self.pan_offset_x, cy * self.zoom_level + self.pan_offset_y) for cx, cy in corners]
+                    self.create_polygon(sc, fill=color, outline="#FDE68A", width=1.2, dash=(4, 2), stipple="gray25", tags="aoe_preview")
+
+            # 2. Poligono geometrico esatto in world-feet (cono / linea)
+            if len(res.world_polygon_ft) >= 3:
+                poly_sc = [self.world_feet_to_screen(px, py) for px, py in res.world_polygon_ft]
+                flat_pts = [coord for pt in poly_sc for coord in pt]
+                self.create_polygon(
+                    flat_pts,
+                    fill=color,
+                    outline="#FEF08A",
+                    width=2.5,
+                    dash=(6, 3),
+                    stipple="gray50",
+                    tags="aoe_preview",
+                )
+
+            # 3. Freccia centrale di orientamento
+            ox_ft, oy_ft = res.origin_world_ft
+            rad = math.radians(res.direction_deg)
+            ex_ft = ox_ft + math.cos(rad) * res.length_ft
+            ey_ft = oy_ft + math.sin(rad) * res.length_ft
+            sox, soy = self.world_feet_to_screen(ox_ft, oy_ft)
+            sex, sey = self.world_feet_to_screen(ex_ft, ey_ft)
+            self.create_line(sox, soy, sex, sey, fill="#FEF08A", width=2.2, arrow=tk.LAST, dash=(5, 3), tags="aoe_preview")
+            self.create_oval(sox - 5, soy - 5, sox + 5, soy + 5, fill="#FEF08A", outline="#0F172A", width=1.5, tags="aoe_preview")
+
+            # 4. Evidenzia token visibili colpiti
+            players_map = getattr(self, "players_data", None) or {}
+            for t_name in res.affected_names:
+                pdata = players_map.get(t_name)
+                if not pdata:
+                    continue
+                sx, sy, tok_y, radius, _, _ = self._token_screen_geometry(pdata)
+                ring_r = radius + 6.0
+                self.create_oval(
+                    sx - ring_r, tok_y - ring_r, sx + ring_r, tok_y + ring_r,
+                    fill="", outline="#FACC15", width=3.0, dash=(5, 2), tags="aoe_preview",
+                )
+                self.create_text(
+                    sx, tok_y - ring_r - 9,
+                    text="🎯 COLPITO",
+                    fill="#FEF08A",
+                    font=("Segoe UI", max(7, int(8 * min(1.2, self.zoom_level))), "bold"),
+                    tags="aoe_preview",
+                )
+
+            # 5. Banner di stato preview (centrato e clampato entro la larghezza reale del canvas)
+            try:
+                cfg_w = int(self.cget("width") or 0)
+            except Exception:
+                cfg_w = 0
+            cw = max(self.winfo_width(), cfg_w, 400)
+            names_preview = ", ".join(res.affected_names[:4])
+            if len(res.affected_names) > 4:
+                names_preview += f" (+{len(res.affected_names) - 4})"
+            tgt_part = f"Bersagli ({len(res.affected_names)}): {names_preview}" if res.affected_names else "Bersagli: 0"
+            save_lbl = params.get("save_label", "")
+            hdr = f"🐲 {params.get('label', 'AoE')} • {res.direction_deg:.0f}°"
+            if save_lbl:
+                hdr += f" • {save_lbl}"
+            sub = f"{tgt_part}  |  Click SX: Conferma • Click DX / ESC: Annulla"
+            box_hw = max(210, min(cw * 0.48, max(len(hdr), len(sub)) * 4.0 + 28))
+            bx = max(box_hw + 8, min(cw - box_hw - 8, cw / 2))
+            self.create_rectangle(bx - box_hw, 72, bx + box_hw, 114, fill="#0F172A", outline=color, width=2.0, tags="aoe_preview")
+            self.create_text(bx, 85, text=hdr, fill="#FEF08A", font=("Segoe UI", 9, "bold"), tags="aoe_preview")
+            self.create_text(bx, 102, text=sub, fill="#E2E8F0", font=("Segoe UI", 8), tags="aoe_preview")
+            return
+
         target_hex = hover_hex or getattr(self, "_last_hover_hex", None)
         if target_hex is None:
             return

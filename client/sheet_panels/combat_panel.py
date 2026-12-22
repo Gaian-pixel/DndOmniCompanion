@@ -66,12 +66,17 @@ class CombatPanel:
         else:
             char_lvl = entity_get_total_level(character)
             calc_pb = ((max(1, int(char_lvl)) - 1) // 4) + 2
-        if "proficient" in weapon:
-            prof_bonus = calc_pb if weapon.get("proficient") else 0
-        else:
+        if "proficient_override" in weapon:
+            is_prof = bool(weapon.get("proficient_override"))
+        elif weapon.get("synced_from_inventory") or "proficient" not in weapon:
             from common.feats_and_classes import is_proficient_with_weapon
-            w_props = [p.strip() for p in str(weapon.get("properties", "")).split(",") if p.strip()]
-            prof_bonus = calc_pb if is_proficient_with_weapon(character, weapon.get("name", ""), w_props) else 0
+            w_props = [p.strip() for p in f"{weapon.get('properties', '')},{weapon.get('type', '')},{weapon.get('desc', '')}".split(",") if p.strip()]
+            is_prof = is_proficient_with_weapon(character, weapon.get("name", ""), w_props)
+            if isinstance(weapon, dict) and weapon.get("synced_from_inventory"):
+                weapon["proficient"] = is_prof
+        else:
+            is_prof = bool(weapon.get("proficient"))
+        prof_bonus = calc_pb if is_prof else 0
 
         # Bonus magico dell'arma (esplicito o dedotto automaticamente dal nome/descrizione)
         w_bonus = 0
@@ -115,13 +120,15 @@ class CombatPanel:
         return total_txc, mod, prof_bonus, w_bonus, stat_key
 
     @staticmethod
-    def calculate_weapon_damage(character, weapon, mod=None, w_bonus=None, power_attack: bool = False, is_offhand: bool = False):
+    def calculate_weapon_damage(character, weapon, mod=None, w_bonus=None, power_attack: bool = False, is_offhand: bool = False, grip: str = None):
         """
         Calcola la formula del danno e la stringa leggibile per un'arma:
         - power_attack=True: aggiunge +10 ai danni (Maestro d'Armi Possenti / Tiratore Scelto).
         - is_offhand=True: Combattere con Due Armi (PHB p. 195): non somma il modificatore di caratteristica
           positivo al danno a meno che il personaggio possieda lo Stile di Combattimento: Combattere con Due Armi.
+        - grip='1h'/'2h': rispetta la proprietà Versatile (PHB p. 149).
         """
+        from common.item_modifiers import get_weapon_effective_grip_and_dice
         if mod is None or w_bonus is None:
             _, mod, _, w_bonus, _ = CombatPanel.calculate_weapon_txc(character, weapon, power_attack=power_attack)
         eff_mod = mod
@@ -131,7 +138,7 @@ class CombatPanel:
                 eff_mod = 0
         dmg_mod = eff_mod + w_bonus + (10 if power_attack else 0)
         dmg_mod_str = f"+{dmg_mod}" if dmg_mod > 0 else (str(dmg_mod) if dmg_mod < 0 else "")
-        dice = weapon.get("damage_dice", "1d8")
+        _, dice = get_weapon_effective_grip_and_dice(character, weapon, grip_override=grip)
         dmg_formula = f"{dice}{dmg_mod_str}"
         dmg_str = f"{dmg_formula} {weapon.get('damage_type', '')}"
         return dmg_formula, dmg_str, dmg_mod
@@ -198,6 +205,28 @@ class CombatPanel:
                 chk_stun.pack(side=tk.LEFT, padx=2)
 
         is_pwr = bool(sheet._power_attack_var.get())
+        from common.item_modifiers import (
+            calculate_character_item_modifiers,
+            get_versatile_weapon_dice,
+            get_weapon_effective_grip_and_dice,
+            is_strictly_two_handed_weapon,
+        )
+        has_wielded_shield = bool(calculate_character_item_modifiers(sheet.character).get("has_shield", False))
+
+        def _toggle_versatile_grip(target_w):
+            cur_g, _ = get_weapon_effective_grip_and_dice(sheet.character, target_w)
+            target_w["grip"] = "1h" if cur_g == "2h" else "2h"
+            if hasattr(sheet, "_safe_update_character"):
+                sheet._safe_update_character()
+            if hasattr(sheet, "_safe_save_characters"):
+                sheet._safe_save_characters()
+            if getattr(sheet, "is_connected", False) and getattr(sheet, "network", None):
+                try:
+                    from common.protocol import make_update_full_sheet_request
+                    sheet.network.send(make_update_full_sheet_request(sheet.character.to_dict()))
+                except Exception:
+                    pass
+            CombatPanel.refresh_weapons_list(sheet)
 
         for i, w in enumerate(weapons):
             card = tk.Frame(sheet.weapons_cards_frame, bg=SURFACE_COLOR, highlightbackground=BORDER_COLOR, highlightthickness=1, padx=10, pady=8)
@@ -261,13 +290,9 @@ class CombatPanel:
                 any(k in w_type_l or k in w_prop_l for k in ("distanza", "ranged", "munizioni", "ammunition"))
                 or any(rn in w_name_l for rn in ("arco", "bow", "balestra", "crossbow", "fionda", "sling", "cerbottana", "blowgun"))
             ) and not ("lancio" in w_prop_l or "thrown" in w_prop_l)
-            is_w_two_handed = any(
-                k in w_prop_l or k in w_name_l for k in (
-                    "due mani", "two-handed", "two handed",
-                    "spadone", "greatsword", "bipenne", "greataxe", "maglio", "maul",
-                    "alabarda", "halberd", "picca", "pike", "falcione", "glaive"
-                )
-            )
+            is_w_two_handed = is_strictly_two_handed_weapon(w)
+            v_pair = get_versatile_weapon_dice(w)
+            eff_grip, _ = get_weapon_effective_grip_and_dice(sheet.character, w)
             is_w_light = (
                 "legger" in w_prop_l or "light" in w_prop_l
                 or any(ln in w_name_l for ln in (
@@ -277,19 +302,19 @@ class CombatPanel:
                 ))
             )
             has_dw_feat = entity_has_keyword(sheet.character, "combattente a due armi", "dual wielder")
-            if not is_w_ranged and not is_w_two_handed and (is_w_light or has_dw_feat):
+            if not is_w_ranged and not is_w_two_handed and not has_wielded_shield and (is_w_light or has_dw_feat):
                 if getattr(sheet, "attack_callback", None):
                     btn_offhand = ttk.Button(
                         r4,
                         text=f"🗡️ 2ª Mano ({off_formula})",
-                        command=lambda weapon=w, txc=total_txc, dmg=off_formula: sheet.execute_targeted_attack(weapon, txc, dmg, is_bonus_action=True),
+                        command=lambda weapon=w, txc=total_txc, dmg=off_formula: sheet.execute_targeted_attack(weapon, txc, dmg, is_bonus_action=True, is_offhand=True),
                         style="Tool.TButton"
                     )
                 else:
                     btn_offhand = ttk.Button(
                         r4,
                         text=f"🗡️ 2ª Mano ({off_formula})",
-                        command=lambda weapon=w, dmod=off_mod: sheet.execute_weapon_damage(weapon, dmod),
+                        command=lambda weapon=w, dmod=off_mod: sheet.execute_weapon_damage(weapon, dmod, is_offhand=True),
                         style="Tool.TButton"
                     )
                 w_action_btns.append(btn_offhand)
@@ -299,6 +324,15 @@ class CombatPanel:
 
             util_row = tk.Frame(card, bg=SURFACE_COLOR)
             util_row.pack(fill=tk.X, pady=(2, 0))
+            if v_pair:
+                grip_txt = f"👐 2H ({v_pair[1]})" if eff_grip == "2h" else f"✋ 1H ({v_pair[0]})"
+                btn_grip = ttk.Button(
+                    util_row,
+                    text=grip_txt,
+                    command=lambda weapon=w: _toggle_versatile_grip(weapon),
+                    style="Tool.TButton",
+                )
+                btn_grip.pack(side=tk.LEFT)
             btn_del = ttk.Button(util_row, text="🗑️", width=3, command=lambda idx=i: sheet.remove_weapon(idx))
             btn_del.pack(side=tk.RIGHT)
 

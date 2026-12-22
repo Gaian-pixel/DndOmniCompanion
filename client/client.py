@@ -127,6 +127,9 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
         self.character_manager = CharacterManager()
         self.active_character = initial_character
         self.name = initial_character.name if initial_character else None
+        self.session_player_name = None
+        self.session_character_id = None
+        self.controlled_entity_name = self.name
         self.is_connected = False
         self.players_data = {}
         self.local_map_data = None
@@ -1238,6 +1241,9 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
             self.aoe_params = None
         if except_tool != "aoe" and getattr(self, "map_canvas", None) and getattr(self.map_canvas, "aoe_preview_params", None):
             self.map_canvas.aoe_preview_params = None
+            self.map_canvas._last_aoe_preview_hex = None
+            self.map_canvas._last_aoe_preview_world_ft = None
+            self.map_canvas._last_aoe_preview_result = None
             self.map_canvas.delete("aoe_preview")
         if hasattr(self, "aoe_button") and self.aoe_button and except_tool != "aoe":
             self.aoe_button.configure(style="Tool.TButton")
@@ -1309,14 +1315,124 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
                 pass
         self.toggle_pan_mode()
 
+    @staticmethod
+    def _parse_authoritative_ac(p_dict, srv_sheet=None):
+        """Parse and validate server-authoritative AC integer in [1, 60]; reject bool/NaN/inf/fractional/strings."""
+        import math
+        candidates = []
+        if isinstance(p_dict, dict) and "ac" in p_dict and p_dict.get("ac") is not None:
+            candidates.append(p_dict.get("ac"))
+        if isinstance(srv_sheet, dict):
+            if "ac" in srv_sheet and srv_sheet.get("ac") is not None:
+                candidates.append(srv_sheet.get("ac"))
+            elif "armor_class" in srv_sheet and srv_sheet.get("armor_class") is not None:
+                candidates.append(srv_sheet.get("armor_class"))
+        for raw in candidates:
+            if raw is None or isinstance(raw, (bool, dict, list)):
+                continue
+            try:
+                if isinstance(raw, float):
+                    if not math.isfinite(raw) or raw != int(raw):
+                        continue
+                    val = int(raw)
+                elif isinstance(raw, int):
+                    val = raw
+                elif isinstance(raw, str):
+                    s = raw.strip()
+                    if not s:
+                        continue
+                    val = int(s)
+                else:
+                    continue
+            except (ValueError, TypeError, OverflowError):
+                continue
+            if 1 <= val <= 60:
+                return val
+        return None
+
+    def _is_session_identity_locked(self) -> bool:
+        return bool(getattr(self, "is_connected", False) or getattr(self, "_is_connecting", False))
+
+    def _get_bound_session_name(self):
+        if ClientGUI._is_session_identity_locked(self):
+            sess = getattr(self, "session_player_name", None)
+            if isinstance(sess, str) and sess.strip():
+                return sess.strip()
+        return getattr(self, "name", None)
+
+    def _notify_character_switch_blocked(self, attempted_name: str, bound_name: str):
+        p_map = getattr(self, "players_data", None) or {}
+        p_info = p_map.get(attempted_name) if isinstance(p_map, dict) else None
+        if isinstance(p_info, dict) and attempted_name != bound_name and p_info.get("owner") != bound_name:
+            msg = (
+                f"Impossibile passare a '{attempted_name}': appartiene o è controllato da un altro partecipante "
+                f"nella sessione attiva (connesso come '{bound_name}'). Disconnettiti e riconnettiti per cambiare personaggio."
+            )
+        else:
+            msg = (
+                f"Cambio personaggio bloccato durante la sessione attiva (connesso come '{bound_name}'). "
+                "Disconnettiti e riconnettiti per cambiare personaggio."
+            )
+        if hasattr(self, "show_toast"):
+            try:
+                self.show_toast(msg, title="Cambio Personaggio Bloccato", toast_type="warning", duration=4500)
+            except Exception:
+                pass
+        if hasattr(self, "log_to_chat"):
+            try:
+                self.log_to_chat(f"[SISTEMA]: {msg}", "Globale", sender="Sistema", color="#F59E0B")
+            except Exception:
+                pass
+
     def on_active_character_changed(self, event=None):
         new_active = self.active_character_var.get()
-        if not new_active: return
+        if not new_active:
+            return False
+        if ClientGUI._is_session_identity_locked(self):
+            bound_name = ClientGUI._get_bound_session_name(self)
+            p_map = getattr(self, "players_data", None) or {}
+            allowed = {bound_name} if bound_name else set()
+            if isinstance(p_map, dict):
+                for pn, pd in p_map.items():
+                    if isinstance(pd, dict) and pd.get("owner") == bound_name and not pd.get("is_companion", False):
+                        allowed.add(pn)
+            if new_active not in allowed:
+                restore_val = getattr(self, "controlled_entity_name", None) or bound_name or ""
+                if hasattr(self, "active_character_var"):
+                    self.active_character_var.set(restore_val)
+                ClientGUI._notify_character_switch_blocked(self, new_active, bound_name or "")
+                return False
+            # Keep network/session identity stable; only update tactical focus
+            self.name = bound_name
+            self.controlled_entity_name = new_active
+            if new_active == bound_name and getattr(self, "character_manager", None):
+                bound_id = getattr(self, "session_character_id", None)
+                restored = (
+                    self.character_manager.get_character_by_id(bound_id)
+                    if bound_id and hasattr(self.character_manager, "get_character_by_id")
+                    else None
+                ) or (
+                    self.character_manager.get_character_by_name(bound_name)
+                    if hasattr(self.character_manager, "get_character_by_name")
+                    else None
+                )
+                if restored is not None:
+                    self.active_character = restored
+            if getattr(self, "map_canvas", None):
+                self.map_canvas.player_name = new_active
+                self.map_canvas.redraw()
+            self.update_hero_summary_card()
+            return True
+
         self.name = new_active
+        self.controlled_entity_name = new_active
         char = getattr(self, "active_character", None)
         if self.character_manager:
             if not char or char.name != new_active:
-                char = self.character_manager.get_or_create(new_active)
+                if hasattr(self.character_manager, "get_character_by_name"):
+                    char = self.character_manager.get_character_by_name(new_active) or self.character_manager.get_or_create(new_active)
+                else:
+                    char = self.character_manager.get_or_create(new_active)
             self.active_character = char
             self.character_manager.active_character = char
         if getattr(self, "map_canvas", None):
@@ -1339,6 +1455,7 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
                 cmd = char.hotbar[i]
                 btn_style = "HotbarAssigned.TButton" if cmd else "Hotbar.TButton"
                 self.hotbar_buttons[i].config(text=cmd[:10] if cmd else f"{i+1}", style=btn_style)
+        return True
 
     def update_hero_summary_card(self):
         if not hasattr(self, 'hero_name_lbl'): return
@@ -1388,7 +1505,9 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
         self.hero_hp_bar_fill.config(bg=bar_color)
         self.hero_hp_bar_fill.place(x=0, y=0, width=0, relwidth=ratio, relheight=1.0)
         
-        if hasattr(char, 'get_effective_ac'):
+        if ClientGUI._is_session_identity_locked(self):
+            ac = getattr(char, 'ac', 10) or 10
+        elif hasattr(char, 'get_effective_ac'):
             mods = getattr(char, 'get_item_modifiers', lambda: {})()
             has_def = (
                 mods.get("equipped_armor") is not None or
@@ -2320,9 +2439,11 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
                 rage_max = 3
             else:
                 rage_max = 2
-        rage_cur = int(res.get("rage_current", rage_max if rage_max > 0 else 2) or 0)
+        rage_cur = int(res.get("rage_current", rage_max if rage_max > 0 else 0) or 0)
         if rage_max > 0:
             rage_cur = max(0, min(rage_max, rage_cur))
+        else:
+            rage_cur = 0
         return {
             "f_lvl": f_lvl,
             "b_lvl": b_lvl,
@@ -3327,8 +3448,128 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
         tk.Button(btn_row, text="✔ Applica Quota", font=FONT_BOLD, bg=ACCENT_GOLD, fg=TEXT_DARK, padx=10, command=confirm).pack(side=tk.LEFT, padx=5)
         tk.Button(btn_row, text="Annulla", font=FONT_REGULAR, bg=SURFACE_COLOR_ALT, fg=TEXT_COLOR, padx=8, command=dialog.destroy).pack(side=tk.LEFT, padx=5)
 
+    def start_breath_weapon_targeting(self, character=None):
+        """Avvia la modalità di puntamento AoE interattiva sulla VTT per l'Arma a Soffio del Draconide."""
+        from common.aoe_geometry import get_dragonborn_breath_aoe_spec
+        from common.dnd5e_tables import entity_find_resource
+        from common.starter_equipment import resolve_character_racial_features
+
+        char_obj = character or getattr(self, "active_character", None)
+        if not char_obj:
+            self.show_toast("Nessun personaggio attivo.", title="🐲 Arma a Soffio", toast_type="warning")
+            return False
+        if "breath_weapon" not in resolve_character_racial_features(char_obj):
+            self.show_toast("Arma a Soffio richiede il privilegio razziale Draconide (PHB p. 34).", title="🐲 Arma a Soffio", toast_type="warning")
+            return False
+        bw_res = entity_find_resource(char_obj, "arma a soffio", "breath weapon")
+        if bw_res is not None and int(bw_res.get("current", 0) or 0) <= 0:
+            self.show_toast("Arma a Soffio già utilizzata. Si ricarica con un Riposo Breve o Lungo.", title="🐲 Arma a Soffio", toast_type="warning")
+            return False
+        if getattr(self, "combat_active", False) and getattr(self, "action_spent", False):
+            self.show_toast("Hai già consumato la tua Azione principale in questo turno!", title="🐲 Arma a Soffio", toast_type="warning")
+            return False
+
+        actor_name = getattr(self, "name", "") or (char_obj.name if hasattr(char_obj, "name") else "")
+        p_dict = (getattr(self, "players_data", None) or {}).get(actor_name, {})
+        origin_pos = list(p_dict.get("position", [0, 0])[:2]) if isinstance(p_dict, dict) else [0, 0]
+        spec = get_dragonborn_breath_aoe_spec(char_obj)
+
+        if getattr(self, "stats_overlay_visible", False):
+            self.hide_stats_overlay(save=False)
+        self._deactivate_all_map_tools(except_tool="aoe")
+        self.aoe_mode = True
+        self.aoe_params = {
+            "mode": "breath_weapon",
+            "actor_name": actor_name,
+            "origin": origin_pos,
+            "area_shape": spec["shape"],
+            "length_ft": spec["length_ft"],
+            "width_ft": spec["width_ft"],
+            "color": spec["color"],
+        }
+        if hasattr(self, "aoe_button"):
+            self.aoe_button.configure(style="ToolActive.TButton")
+        if getattr(self, "map_canvas", None):
+            self.map_canvas._last_aoe_preview_result = None
+            self.map_canvas._last_aoe_preview_world_ft = None
+            self.map_canvas.aoe_preview_params = {
+                "engine": "tactical_aoe",
+                "type": spec["shape"],
+                "shape": spec["shape"],
+                "origin": origin_pos,
+                "origin_entity_name": actor_name,
+                "length_ft": spec["length_ft"],
+                "width_ft": spec["width_ft"],
+                "cone_half_angle_deg": spec["cone_half_angle_deg"],
+                "color": spec["color"],
+                "label": f"Arma a Soffio ({spec['ancestry']} - {spec['damage_type']})",
+                "save_label": f"{spec['damage_dice']} | TS {spec['save_ability']} CD {spec['save_dc']}",
+                "cancel_on_right_click": True,
+            }
+            try:
+                self.map_canvas.config(cursor="tcross")
+            except Exception:
+                pass
+            self.map_canvas._draw_aoe_preview()
+        self.show_toast(
+            f"Scegli la direzione per {spec['area_it']} ({spec['damage_type']}). Click SX conferma, Click DX / ESC annulla.",
+            title=f"🐲 Arma a Soffio ({spec['ancestry']})",
+            toast_type="info",
+        )
+        return True
+
     def on_hex_click(self, clicked_hex):
         if getattr(self, "aoe_mode", False) and getattr(self, "aoe_params", None):
+            if self.aoe_params.get("mode") == "breath_weapon":
+                from common.aoe_geometry import map_coord_to_world_feet, resolve_direction_angle_deg
+                params = dict(self.aoe_params)
+                origin_pos = list(params.get("origin") or [0, 0])
+                preview_res = getattr(getattr(self, "map_canvas", None), "_last_aoe_preview_result", None)
+                direction_deg = getattr(preview_res, "direction_deg", None) if preview_res is not None else None
+                if direction_deg is None:
+                    cur_map = getattr(getattr(self, "map_canvas", None), "map_data", None) or getattr(self, "local_map_data", None) or {}
+                    g_type = cur_map.get("grid_type", "hex") if isinstance(cur_map, dict) else "hex"
+                    try:
+                        ox_ft, oy_ft = map_coord_to_world_feet(origin_pos, grid_type=g_type)
+                        direction_deg = resolve_direction_angle_deg(
+                            (ox_ft, oy_ft),
+                            target_point=[clicked_hex.q, clicked_hex.r],
+                            grid_type=g_type,
+                        )
+                    except ValueError:
+                        self.show_toast(
+                            "Clicca una direzione valida attorno al tuo personaggio (non sulla sua cella).",
+                            title="🐲 Direzione Non Valida",
+                            toast_type="warning",
+                        )
+                        return
+                self.aoe_mode = False
+                self.aoe_params = None
+                if getattr(self, "map_canvas", None):
+                    self.map_canvas.aoe_preview_params = None
+                    self.map_canvas._last_aoe_preview_hex = None
+                    self.map_canvas._last_aoe_preview_world_ft = None
+                    self.map_canvas._last_aoe_preview_result = None
+                    self.map_canvas.delete("aoe_preview")
+                    try:
+                        self.map_canvas.config(cursor="")
+                    except Exception:
+                        pass
+                if hasattr(self, "aoe_button"):
+                    self.aoe_button.configure(style="Tool.TButton")
+                self.network.send(
+                    make_class_feature_request(
+                        "breath_weapon",
+                        actor_name=params.get("actor_name") or self.name,
+                        origin=origin_pos,
+                        direction_deg=round(float(direction_deg), 4),
+                        target_point=[clicked_hex.q, clicked_hex.r],
+                        area_shape=params.get("area_shape", "cone"),
+                    )
+                )
+                self.show_toast("Arma a Soffio inviata al server per la risoluzione autorevole!", title="🐲 Arma a Soffio", toast_type="info")
+                return
+
             aoe_type = self.aoe_params["type"]
             size = self.aoe_params["size"]
             color = self.aoe_params["color"]
@@ -4340,6 +4581,9 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
 
     def cancel_connect_attempt(self):
         self._is_connecting = False
+        self.session_player_name = None
+        self.session_character_id = None
+        self.controlled_entity_name = getattr(self.active_character, "name", None) or self.name
         if hasattr(self, "network") and hasattr(self.network, "cancel_pending_connect"):
             self.network.cancel_pending_connect()
         self._sync_connection_status_ui("disconnected", _t("status_disconnected"))
@@ -4348,6 +4592,13 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
         self._is_connecting = False
         self.is_connected = True
         self.last_server_ip = server_ip
+        self.session_player_name = self.name
+        self.session_character_id = getattr(self.active_character, "id", None) if self.active_character else None
+        self.controlled_entity_name = self.name
+        if hasattr(self, "active_character_combo") and self.name:
+            self.active_character_combo["values"] = [self.name]
+        if hasattr(self, "active_character_var") and self.name:
+            self.active_character_var.set(self.name)
 
         # Start Voice Client
         try:
@@ -4389,6 +4640,9 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
     def _finalize_connect_error(self, host: str, port: int, err_text: str):
         self._is_connecting = False
         self.is_connected = False
+        self.session_player_name = None
+        self.session_character_id = None
+        self.controlled_entity_name = getattr(self.active_character, "name", None) or self.name
         self._sync_connection_status_ui("disconnected", _t("status_disconnected"))
         self.set_controls_state(tk.DISABLED)
         messagebox.showerror(
@@ -4400,11 +4654,17 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
         """Esegue la connessione al server specificato con il personaggio selezionato."""
         if not server_ip:
             return
+        if ClientGUI._is_session_identity_locked(self):
+            bound = ClientGUI._get_bound_session_name(self) or ""
+            attempted = getattr(char, "name", None) or bound
+            ClientGUI._notify_character_switch_blocked(self, attempted, bound)
+            return
         if password is not None:
             self.session_password = str(password).strip()
         if char:
             self.name = char.name
             self.active_character = char
+            self.controlled_entity_name = char.name
             if hasattr(self, 'active_character_var'):
                 self.active_character_var.set(self.name)
 
@@ -4422,6 +4682,11 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
         use_async = isinstance(self.network, _RealClientNetwork) if async_connect is None else bool(async_connect)
         if use_async and hasattr(self.network, "connect_async"):
             self._is_connecting = True
+            self.session_player_name = self.name
+            self.session_character_id = getattr(self.active_character, "id", None) if self.active_character else None
+            self.controlled_entity_name = self.name
+            if hasattr(self, "active_character_combo") and self.name:
+                self.active_character_combo["values"] = [self.name]
             self._sync_connection_status_ui("connecting", f"{host}:{port}")
 
             def _on_ok():
@@ -4610,9 +4875,14 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
             ClientGUI._resolve_cached_handout_assets(self, data["handouts"])
         ClientGUI._maybe_request_asset_resync(self)
         
-        if self.active_character and self.name in self.players_data:
+        bound_name = ClientGUI._get_bound_session_name(self)
+        if (
+            self.active_character
+            and bound_name in self.players_data
+            and getattr(self.active_character, "name", bound_name) == bound_name
+        ):
             import copy
-            p_dict = self.players_data[self.name]
+            p_dict = self.players_data[bound_name]
             pos = p_dict.get("position")
             if pos:
                 self.active_character.last_position = pos
@@ -4624,6 +4894,20 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
                 self.active_character.hp_max = p_dict["max_hp"]
             if "temp_hp" in p_dict and p_dict["temp_hp"] is not None:
                 self.active_character.temp_hp = p_dict["temp_hp"]
+            srv_sheet = p_dict.get("full_sheet")
+            auth_ac = ClientGUI._parse_authoritative_ac(p_dict, srv_sheet)
+            if auth_ac is not None:
+                self.active_character.ac = auth_ac
+            if (
+                "exhaustion_level" in p_dict
+                and p_dict["exhaustion_level"] is not None
+                and not isinstance(p_dict["exhaustion_level"], bool)
+                and not (isinstance(srv_sheet, dict) and "exhaustion_level" in srv_sheet)
+            ):
+                try:
+                    self.active_character.exhaustion_level = max(0, min(6, int(p_dict["exhaustion_level"])))
+                except (ValueError, TypeError):
+                    pass
             if "concentrating_on" in p_dict:
                 self.active_character.concentrating_on = p_dict.get("concentrating_on")
             if "has_inspiration" in p_dict:
@@ -4635,9 +4919,8 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
             self._action_surge_used_this_turn = bool(p_dict.get("action_surge_used_this_turn", False))
             if isinstance(p_dict.get("active_effects"), list):
                 self.active_character.active_effects = copy.deepcopy(p_dict["active_effects"])
-            srv_sheet = p_dict.get("full_sheet")
             if isinstance(srv_sheet, dict) and srv_sheet:
-                for dict_key in ("spell_slots", "pact_slots", "class_resources", "hit_dice_pools"):
+                for dict_key in ("spell_slots", "flexible_casting_slots", "pact_slots", "class_resources", "hit_dice_pools"):
                     if isinstance(srv_sheet.get(dict_key), dict):
                         setattr(self.active_character, dict_key, copy.deepcopy(srv_sheet[dict_key]))
                 if isinstance(srv_sheet.get("currency"), dict):
@@ -4647,6 +4930,10 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
                 for list_key in ("custom_resources", "inventory_grid", "portent_dice"):
                     if isinstance(srv_sheet.get(list_key), list):
                         setattr(self.active_character, list_key, copy.deepcopy(srv_sheet[list_key]))
+                for id_key in ("subrace", "origin_place", "high_elf_cantrip", "draconic_ancestry"):
+                    val_s = srv_sheet.get(id_key)
+                    if isinstance(val_s, str) and val_s.strip():
+                        setattr(self.active_character, id_key, val_s.strip())
                 if "has_inspiration" in srv_sheet:
                     self.active_character.has_inspiration = bool(srv_sheet["has_inspiration"])
                 elif "inspiration" in srv_sheet:
@@ -4665,7 +4952,7 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
                     "exhaustion_level", "inspiration",
                     "sorcery_points_current", "sorcery_points_max",
                     "superiority_dice_current", "superiority_dice_max",
-                    "lucky_points", "arcane_recovery_used", "arcane_ward_hp",
+                    "lucky_points", "arcane_recovery_used", "natural_recovery_used", "arcane_ward_hp",
                     "wild_shape_uses", "wild_shape_max",
                     "bardic_inspiration_current", "lay_on_hands_pool",
                     "relentless_endurance_used",
@@ -4700,12 +4987,13 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
         
         owned_chars = [
             p['name'] for p in data.get('players', [])
-            if (p['name'] == self.name or p.get('owner') == self.name) and not p.get('is_companion', False)
+            if (p['name'] == bound_name or p.get('owner') == bound_name) and not p.get('is_companion', False)
         ]
-        if not owned_chars: owned_chars = [self.name]
+        if not owned_chars and bound_name:
+            owned_chars = [bound_name]
         if hasattr(self, 'active_character_combo'):
             self.active_character_combo['values'] = owned_chars
-            if self.active_character_var.get() not in owned_chars:
+            if owned_chars and self.active_character_var.get() not in owned_chars:
                 self.active_character_var.set(owned_chars[0])
                 self.on_active_character_changed()
         was_my_turn = getattr(self, "_is_my_turn", False)
@@ -4861,11 +5149,15 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
     def handle_player_stats_update(self, data):
         name = data.get('name')
         visual_changed = False
+        auth_ac = ClientGUI._parse_authoritative_ac(data, None)
         if name in self.players_data:
             self.players_data[name]['hp'] = data.get('hp')
             self.players_data[name]['max_hp'] = data.get('max_hp')
             self.players_data[name]['initiative'] = data.get('initiative')
             self.players_data[name]['temp_hp'] = data.get('temp_hp', 0)
+            if auth_ac is not None:
+                self.players_data[name]['ac'] = auth_ac
+                visual_changed = True
             if 'conditions' in data:
                 self.players_data[name]['conditions'] = data.get('conditions')
             if 'active_effects' in data:
@@ -4884,11 +5176,18 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
             if isinstance(data.get('death_saves'), dict):
                 self.players_data[name]['death_saves'] = dict(data['death_saves'])
             
-        if name == self.name and self.active_character:
+        bound_name = ClientGUI._get_bound_session_name(self)
+        if (
+            name == bound_name
+            and self.active_character
+            and getattr(self.active_character, "name", bound_name) == bound_name
+        ):
             if data.get('hp') is not None:
                 self.active_character.hp_current = data.get('hp')
             if data.get('max_hp') is not None:
                 self.active_character.hp_max = data.get('max_hp')
+            if auth_ac is not None:
+                self.active_character.ac = auth_ac
             # Non sovrascrivere self.active_character.initiative (bonus permanente) col tiro d'iniziativa del round
             if 'temp_hp' in data and data.get('temp_hp') is not None:
                 self.active_character.temp_hp = data.get('temp_hp', 0)
@@ -4905,12 +5204,25 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
             self.update_hero_summary_card()
             self.update_action_economy_ui()
             
-            if getattr(self, 'stats_window', None) and self.stats_window.winfo_exists():
-                if hasattr(self.stats_window, "sync_resources_from_character"):
-                    self.stats_window.sync_resources_from_character()
-                if hasattr(self.stats_window, "update_death_saves_ui"):
-                    self.stats_window.update_death_saves_ui()
-                self.stats_window.update_dynamic_stats()
+            for _sheet_holder in (
+                getattr(self, 'stats_sheet_frame', None),
+                getattr(getattr(self, 'stats_detached_window', None), '_sheet_frame_internal', None),
+                getattr(getattr(self, 'stats_detached_window', None), 'sheet_frame', None),
+                getattr(self, 'stats_window', None),
+            ):
+                if _sheet_holder is None:
+                    continue
+                try:
+                    if hasattr(_sheet_holder, "winfo_exists") and not _sheet_holder.winfo_exists():
+                        continue
+                    if hasattr(_sheet_holder, "sync_resources_from_character"):
+                        _sheet_holder.sync_resources_from_character()
+                    if hasattr(_sheet_holder, "update_death_saves_ui"):
+                        _sheet_holder.update_death_saves_ui()
+                    if hasattr(_sheet_holder, "update_dynamic_stats"):
+                        _sheet_holder.update_dynamic_stats()
+                except Exception:
+                    pass
             
         self.update_player_listbox()
         if visual_changed and hasattr(self, 'redraw_map_and_players'):
@@ -5052,6 +5364,10 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
         if self.is_connected:
             self.network.disconnect()
         self.is_connected = False
+        self._is_connecting = False
+        self.session_player_name = None
+        self.session_character_id = None
+        self.controlled_entity_name = getattr(self.active_character, "name", None) or self.name
 
     def on_closing(self):
         msg = _t("confirm_exit_connected") if self.is_connected else _t("confirm_exit_client")
@@ -5086,6 +5402,16 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
     def handle_disconnection(self, silent: bool = False):
         self._is_connecting = False
         self.is_connected = False
+        self.session_player_name = None
+        self.session_character_id = None
+        self.controlled_entity_name = getattr(self.active_character, "name", None) or self.name
+        if hasattr(self, "active_character_combo") and getattr(self, "character_manager", None):
+            try:
+                char_names = [c.name for c in self.character_manager.characters]
+                if char_names:
+                    self.active_character_combo["values"] = char_names
+            except Exception:
+                pass
         if getattr(self, "audio_manager", None):
             try: self.audio_manager.stop("all")
             except Exception: pass
@@ -5577,6 +5903,7 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
             network=getattr(self, "network", None),
             cast_spell_callback=self.on_sheet_cast_spell,
             combat_active=bool(getattr(self, "combat_active", False)),
+            breath_weapon_callback=self.start_breath_weapon_targeting,
         )
         self.stats_sheet_frame.pack(fill=tk.BOTH, expand=True)
         self.stats_window = self.stats_sheet_frame
@@ -5634,6 +5961,7 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
             network=getattr(self, "network", None),
             cast_spell_callback=self.on_sheet_cast_spell,
             combat_active=bool(getattr(self, "combat_active", False)),
+            breath_weapon_callback=self.start_breath_weapon_targeting,
         )
         self.stats_window = self.stats_detached_window
 
@@ -5678,8 +6006,14 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
         ]
 
     def on_character_saved(self, char):
+        if ClientGUI._is_session_identity_locked(self):
+            bound_name = ClientGUI._get_bound_session_name(self)
+            if bound_name and char.name != bound_name:
+                ClientGUI._notify_character_switch_blocked(self, char.name, bound_name)
+                return
         self.active_character = char
         self.name = char.name
+        self.controlled_entity_name = char.name
         if hasattr(self, 'active_character_var'):
             self.active_character_var.set(char.name)
         if getattr(self, 'character_manager', None):
@@ -5701,6 +6035,8 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
         if not hasattr(self, 'character_manager') or not self.character_manager:
             self.character_manager = CharacterManager()
         self.character_manager.load_characters()
+        if ClientGUI._is_session_identity_locked(self):
+            return
         char_names = [c.name for c in self.character_manager.characters]
         
         if hasattr(self, 'active_character_combo'):
@@ -5752,18 +6088,34 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
 
     def set_active_character_from_manager(self, char):
         """Imposta il personaggio attivo selezionato dal manager e aggiorna la UI."""
-        if not char: return
-        self.active_character = char
-        self.name = char.name
+        if not char:
+            return False
+        if ClientGUI._is_session_identity_locked(self):
+            bound_name = ClientGUI._get_bound_session_name(self)
+            bound_id = getattr(self, "session_character_id", None)
+            is_same_bound = (char.name == bound_name) and (not bound_id or getattr(char, "id", None) == bound_id)
+            if not is_same_bound:
+                if hasattr(self, "active_character_var"):
+                    self.active_character_var.set(getattr(self, "controlled_entity_name", None) or bound_name or "")
+                ClientGUI._notify_character_switch_blocked(self, char.name, bound_name or "")
+                return False
+            self.active_character = char
+            self.name = bound_name
+            self.controlled_entity_name = bound_name
+        else:
+            self.active_character = char
+            self.name = char.name
+            self.controlled_entity_name = char.name
         if hasattr(self, 'active_character_var'):
-            self.active_character_var.set(char.name)
+            self.active_character_var.set(self.name)
         if getattr(self, "map_canvas", None):
-            self.map_canvas.player_name = char.name
+            self.map_canvas.player_name = self.name
             self.map_canvas.redraw()
         self.update_hero_summary_card()
         if self.is_connected:
             self.network.send(make_update_stats_request(char.hp_current, char.hp_max, char.initiative, getattr(char, "conditions", [])))
             self.network.send(make_update_full_sheet_request(char.to_dict()))
+        return True
 
     def open_srd_compendium(self):
         try:
@@ -5931,7 +6283,7 @@ class ClientGUI(ClientNetworkHandlersMixin, ClientReactionPromptsMixin):
             ("🌑 Azione Scaltra: Nascondersi", lambda: self.network.send(make_hide_request(True))),
             ("🥋 Ki: Raffica di Colpi", lambda: self.network.send(make_ki_ability_request("flurry", tgt_var.get()))),
             ("🥋 Ki: Difesa Paziente (Schivata)", lambda: self.network.send(make_ki_ability_request("patient_defense"))),
-            ("🐉 Soffio Draconico (Dragonborn)", lambda: self.network.send(make_optional_rule_action_request("racial_trait", trait="breath_weapon", target_name=tgt_var.get()))),
+            ("🐉 Soffio Draconico (Dragonborn)", lambda: ClientGUI.start_breath_weapon_targeting(self)),
             ("✨ Mani Guaritrici (Aasimar)", lambda: self.network.send(make_optional_rule_action_request("racial_trait", trait="healing_hands", target_name=tgt_var.get()))),
             ("🪨 Tenacia della Pietra (Goliath)", lambda: self.network.send(make_optional_rule_action_request("racial_trait", trait="stones_endurance"))),
             ("🐆 Agilità Felina (Tabaxi)", lambda: self.network.send(make_optional_rule_action_request("racial_trait", trait="feline_agility"))),

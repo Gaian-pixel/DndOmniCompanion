@@ -24,8 +24,9 @@ class SpellsPanel:
         return "INT"
 
     @staticmethod
-    def calculate_spell_stats(character):
-        """Calcola Competenza (PB), Modificatore Incantatore, CD Salvezza e Bonus Attacco Incantesimi."""
+    def calculate_spell_stats(character, spell=None):
+        """Calcola Competenza (PB), Modificatore Incantatore, CD Salvezza e Bonus Attacco Incantesimi.
+        Se `spell` specifica `spellcasting_ability` (es. trucchetto razziale Alto Elfo -> INT), usa quella caratteristica."""
         from common.dnd5e_tables import entity_get_total_level
         char_lvl = max(1, entity_get_total_level(character))
         if hasattr(character, "get_proficiency_bonus"):
@@ -35,15 +36,25 @@ class SpellsPanel:
         char_class = str(getattr(character, "char_class", "") or "")
         subclass = str(getattr(character, "subclass", "") or "")
         classes = getattr(character, "classes", None)
-        stat = SpellsPanel.get_spellcasting_ability(char_class, subclass)
-        # Se la classe primaria non è incantatrice (es. Guerriero 3 / Chierico 2), controlla le classi multiclasse
-        if stat == "INT" and not any(k in char_class.lower() for k in ("mago", "wizard", "artefice", "artificer")) and not any(k in subclass.lower() for k in ("mistico", "eldritch", "arcane", "arcano")):
-            if isinstance(classes, dict) and classes:
-                for ck in classes.keys():
-                    cand = SpellsPanel.get_spellcasting_ability(str(ck), subclass)
-                    if cand != "INT" or any(w in str(ck).lower() for w in ("mago", "wizard", "artefice", "artificer")):
-                        stat = cand
-                        break
+        override_stat = ""
+        if isinstance(spell, dict):
+            raw_ov = str(spell.get("spellcasting_ability", "") or "").strip().upper()
+            _ab_map = {"STR": "FOR", "DEX": "DES", "CON": "COS", "WIS": "SAG", "CHA": "CAR"}
+            raw_ov = _ab_map.get(raw_ov, raw_ov)
+            if raw_ov in ("FOR", "DES", "COS", "INT", "SAG", "CAR"):
+                override_stat = raw_ov
+        if override_stat:
+            stat = override_stat
+        else:
+            stat = SpellsPanel.get_spellcasting_ability(char_class, subclass)
+            # Se la classe primaria non è incantatrice (es. Guerriero 3 / Chierico 2), controlla le classi multiclasse
+            if stat == "INT" and not any(k in char_class.lower() for k in ("mago", "wizard", "artefice", "artificer")) and not any(k in subclass.lower() for k in ("mistico", "eldritch", "arcane", "arcano")):
+                if isinstance(classes, dict) and classes:
+                    for ck in classes.keys():
+                        cand = SpellsPanel.get_spellcasting_ability(str(ck), subclass)
+                        if cand != "INT" or any(w in str(ck).lower() for w in ("mago", "wizard", "artefice", "artificer")):
+                            stat = cand
+                            break
 
         if hasattr(character, "get_modifier"):
             mod = character.get_modifier(stat)
@@ -470,12 +481,22 @@ class SpellsPanel:
                 else:
                     if std_cur <= 0:
                         return False, [], f"SLOT_EXHAUSTED:{eff_lvl}"
+                    slot_key = str(eff_lvl)
+                    flex_map = getattr(character, "flexible_casting_slots", None)
+                    prev_temp = int(flex_map.get(slot_key, 0) or 0) if isinstance(flex_map, dict) else 0
                     if isinstance(sl_entry, dict):
                         sl_entry["current"] = std_cur - 1
                         rollback_fns.append(lambda _e=sl_entry, _prev=std_cur: _e.__setitem__("current", _prev))
                     elif isinstance(sl_entry, list) and sl_entry:
                         sl_entry[0] = std_cur - 1
                         rollback_fns.append(lambda _e=sl_entry, _prev=std_cur: _e.__setitem__(0, _prev))
+                    if isinstance(flex_map, dict) and prev_temp > 0:
+                        new_temp = min(prev_temp - 1, max(0, std_cur - 1))
+                        if new_temp > 0:
+                            flex_map[slot_key] = new_temp
+                        else:
+                            flex_map.pop(slot_key, None)
+                        rollback_fns.append(lambda _fm=flex_map, _sk=slot_key, _pt=prev_temp: _fm.__setitem__(_sk, _pt))
                     if eff_lvl > lvl:
                         tags.append(f"⬆️ Potenziato {eff_lvl}°")
 

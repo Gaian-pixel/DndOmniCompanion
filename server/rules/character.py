@@ -41,6 +41,14 @@ def handle_update_stats_request(data, player, game_state):
             # Connected non-DM clients cannot mutate max_hp via raw UPDATE_STATS
             # (prevents max_hp spoofing and pre-UPDATE_FULL_SHEET level-up HP race).
             max_hp = target.max_hp
+        dm_ac_override = None
+        if is_dm and "ac" in data and data.get("ac") is not None and not isinstance(data.get("ac"), bool):
+            try:
+                parsed_ac = int(data.get("ac"))
+                if 1 <= parsed_ac <= 60:
+                    dm_ac_override = parsed_ac
+            except (ValueError, TypeError):
+                dm_ac_override = None
         initiative = int(data.get("initiative", target.initiative)) if data.get("initiative") is not None else target.initiative
         conditions = data.get("conditions", getattr(target, "conditions", []))
         if isinstance(conditions, list):
@@ -74,10 +82,13 @@ def handle_update_stats_request(data, player, game_state):
                     light_radius=getattr(target, "light_radius", 0),
                     light_color=getattr(target, "light_color", "#FFA500"),
                     elevation=getattr(target, "elevation", 0),
+                    ac=getattr(target, "ac", None),
                 )
             else:
                 target.max_hp = max_hp
                 target.temp_hp = max(0, temp_hp)
+                if dm_ac_override is not None:
+                    target.ac = dm_ac_override
                 if data.get("initiative") is not None:
                     target.initiative_bonus = initiative
                     if not (getattr(game_state, "combat_active", False) and getattr(target, "in_combat", False)):
@@ -116,6 +127,9 @@ def handle_update_stats_request(data, player, game_state):
                     target.full_sheet["max_hp"] = target.max_hp
                     target.full_sheet["temp_hp"] = target.temp_hp
                     target.full_sheet["conditions"] = list(target.conditions)
+                    if dm_ac_override is not None:
+                        target.full_sheet["ac"] = dm_ac_override
+                        target.full_sheet["armor_class"] = dm_ac_override
                 from server.rules.movement import auto_explore_fow
                 _is_party_tgt = (not getattr(target, "is_npc", False)) and (
                     bool(
@@ -132,6 +146,7 @@ def handle_update_stats_request(data, player, game_state):
                     light_radius=getattr(target, "light_radius", 0),
                     light_color=getattr(target, "light_color", "#FFA500"),
                     elevation=getattr(target, "elevation", 0),
+                    ac=getattr(target, "ac", None),
                 )
         if pending_fow_map:
             broadcast(game_state, make_map_data_update_broadcast(game_state.current_map))
@@ -181,20 +196,36 @@ def handle_set_elevation_request(data, player, game_state):
 
 
 def handle_update_full_sheet_request(data, player, game_state):
-    char_data = data.get("character") or data.get("sheet")
-    if char_data:
+    raw_sheet = data.get("character") or data.get("sheet")
+    if raw_sheet:
         from common.character_schema import normalize_character_dict
         from common.network_utils import is_dm_actor
+        is_dm = is_dm_actor(player)
+        if not is_dm and player is not None and isinstance(raw_sheet, dict):
+            req_name = str(raw_sheet.get("name") or "").strip()
+            if req_name and req_name != player.name:
+                if getattr(player, "conn", None):
+                    send_message(
+                        player.conn,
+                        make_error_reply(
+                            f"Cambio personaggio non consentito durante la sessione attiva ('{req_name}' != '{player.name}'). "
+                            "Disconnettiti e riconnettiti per cambiare personaggio."
+                        ),
+                    )
+                return
+        raw_has_ac = isinstance(raw_sheet, dict) and ("ac" in raw_sheet or "armor_class" in raw_sheet)
+        char_data = raw_sheet
         norm = normalize_character_dict(char_data)
         if isinstance(char_data, dict):
             char_data.update(norm)
         else:
             char_data = norm
+        if not is_dm and player is not None:
+            char_data["name"] = player.name
 
         with game_state.lock:
             existing_sheet = getattr(player, "full_sheet", None)
             had_existing_sheet = isinstance(existing_sheet, dict) and bool(existing_sheet)
-            is_dm = is_dm_actor(player)
             preserve_until = getattr(player, "_preserve_join_until", None)
             preserve_reconnect = bool(getattr(player, "_preserve_server_state_on_join", False))
             if preserve_reconnect and isinstance(preserve_until, (int, float)) and time.monotonic() > preserve_until:
@@ -228,7 +259,21 @@ def handle_update_full_sheet_request(data, player, game_state):
 
             # Protezione e vincoli di gioco: se il PG ha già un full_sheet registrato sul server,
             # impedisci aumenti unilaterali di valuta, livello/attributi o spawn abusivo di oggetti senza approvazione del DM
-            prev_server_ac = int(existing_sheet.get("ac", getattr(player, "ac", 10)) or 10) if had_existing_sheet else None
+            prev_server_ac = None
+            if had_existing_sheet:
+                p_ac = getattr(player, "ac", None)
+                s_ac = existing_sheet.get("ac", existing_sheet.get("armor_class"))
+                try:
+                    if s_ac is not None and (p_ac is None or (int(p_ac) == 10 and int(s_ac) != 10)):
+                        prev_server_ac = int(s_ac)
+                    elif p_ac is not None:
+                        prev_server_ac = int(p_ac)
+                    elif s_ac is not None:
+                        prev_server_ac = int(s_ac)
+                    else:
+                        prev_server_ac = 10
+                except (ValueError, TypeError):
+                    prev_server_ac = 10
             stripped_unapproved_item = False
             if had_existing_sheet and not is_dm:
                 srv_hp_cur = player.hp if hasattr(player, "hp") and isinstance(player.hp, (int, float)) else existing_sheet.get("hp_current", 10)
@@ -414,14 +459,28 @@ def handle_update_full_sheet_request(data, player, game_state):
                 char_data["max_hp"] = char_data["hp_max"]
 
                 if preserve_reconnect:
-                    for dict_k in ("spell_slots", "pact_slots", "class_resources", "hit_dice_pools"):
+                    for dict_k in ("spell_slots", "flexible_casting_slots", "pact_slots", "class_resources", "hit_dice_pools"):
                         if isinstance(existing_sheet.get(dict_k), dict):
                             char_data[dict_k] = copy.deepcopy(existing_sheet[dict_k])
                     if isinstance(existing_sheet.get("custom_resources"), list):
                         char_data["custom_resources"] = copy.deepcopy(existing_sheet["custom_resources"])
-                    for sc_k in ("spell_points_current", "spell_points_max", "hit_dice_current", "exhaustion_level", "inspiration", "has_inspiration"):
+                    for sc_k in (
+                        "spell_points_current", "spell_points_max", "hit_dice_current", "exhaustion_level",
+                        "inspiration", "has_inspiration", "arcane_recovery_used", "natural_recovery_used",
+                        "relentless_endurance_used", "sorcery_points_current", "sorcery_points_max",
+                        "superiority_dice_current", "superiority_dice_max", "lucky_points",
+                        "arcane_ward_hp", "wild_shape_uses", "wild_shape_max",
+                        "bardic_inspiration_current", "lay_on_hands_pool",
+                    ):
                         if sc_k in existing_sheet and existing_sheet[sc_k] is not None:
                             char_data[sc_k] = existing_sheet[sc_k]
+                    for id_k in ("subrace", "origin_place", "high_elf_cantrip", "draconic_ancestry"):
+                        srv_id_val = str(existing_sheet.get(id_k) or "").strip()
+                        if srv_id_val and not str(char_data.get(id_k) or "").strip():
+                            char_data[id_k] = srv_id_val
+                    if prev_server_ac is not None:
+                        char_data["ac"] = prev_server_ac
+                        char_data["armor_class"] = prev_server_ac
                     srv_temp = getattr(player, "temp_hp", existing_sheet.get("temp_hp", 0))
                     char_data["temp_hp"] = max(0, int(srv_temp or 0))
                     srv_conds = getattr(player, "conditions", None)
@@ -436,20 +495,93 @@ def handle_update_full_sheet_request(data, player, game_state):
                         player.pact_slot_level = int(pact_s.get("level", 0) or 0)
                 elif client_lvl <= server_lvl:
                     # Proteggi le risorse autorevoli lato server da ripristini/sovrascritture fuori finestra di riconnessione
+                    for id_k in ("subrace", "origin_place", "high_elf_cantrip", "draconic_ancestry"):
+                        srv_id_val = str(existing_sheet.get(id_k) or "").strip()
+                        if srv_id_val and not str(char_data.get(id_k) or "").strip():
+                            char_data[id_k] = srv_id_val
+                    try:
+                        srv_sorc_cur = int(existing_sheet.get("sorcery_points_current", 0) or 0)
+                    except (ValueError, TypeError):
+                        srv_sorc_cur = 0
+                    try:
+                        cli_sorc_cur = int(
+                            char_data.get("sorcery_points_current", srv_sorc_cur)
+                            if char_data.get("sorcery_points_current") is not None
+                            else srv_sorc_cur
+                        )
+                    except (ValueError, TypeError):
+                        cli_sorc_cur = srv_sorc_cur
+                    stale_pre_flex_conversion = (cli_sorc_cur > srv_sorc_cur)
+                    sp_spent_delta = max(0, srv_sorc_cur - cli_sorc_cur)
+                    _flex_cost_map = {1: 2, 2: 3, 3: 5, 4: 6, 5: 7}
+
                     srv_slots = existing_sheet.get("spell_slots")
                     cli_slots = char_data.get("spell_slots")
                     if isinstance(srv_slots, dict) and isinstance(cli_slots, dict):
-                        merged_slots = copy.deepcopy(srv_slots)
-                        for lv_k, s_ent in srv_slots.items():
-                            c_ent = cli_slots.get(lv_k)
-                            if isinstance(s_ent, dict) and isinstance(c_ent, dict):
+                        srv_flex = existing_sheet.get("flexible_casting_slots") if isinstance(existing_sheet.get("flexible_casting_slots"), dict) else {}
+                        cli_flex = char_data.get("flexible_casting_slots") if isinstance(char_data.get("flexible_casting_slots"), dict) else {}
+
+                        # Calcola se il client ha speso legittimamente Punti Stregoneria per creare nuovi slot flessibili
+                        accept_cli_flex = False
+                        if sp_spent_delta > 0 and cli_flex:
+                            flex_cost_total = 0
+                            for fk, fv in cli_flex.items():
+                                fk_s = str(fk)
                                 try:
-                                    s_cur = int(s_ent.get("current", s_ent.get("max", 0)) or 0)
-                                    c_cur = int(c_ent.get("current", s_cur) or 0)
-                                    merged_slots[lv_k]["current"] = max(0, min(s_cur, c_cur))
+                                    f_lv = int(fk_s)
+                                    c_cnt = max(0, int(fv or 0))
+                                    s_cnt = max(0, int(srv_flex.get(fk_s, 0) or 0))
                                 except (ValueError, TypeError):
-                                    pass
+                                    continue
+                                if c_cnt > s_cnt:
+                                    if f_lv not in _flex_cost_map:
+                                        flex_cost_total = sp_spent_delta + 1
+                                        break
+                                    flex_cost_total += (c_cnt - s_cnt) * _flex_cost_map[f_lv]
+                            if 0 < flex_cost_total <= sp_spent_delta:
+                                accept_cli_flex = True
+
+                        merged_slots = copy.deepcopy(srv_slots)
+                        merged_flex = {}
+                        all_lv_keys = set(list(srv_slots.keys()) + list(srv_flex.keys()) + (list(cli_flex.keys()) if accept_cli_flex else []))
+                        for lv_k in all_lv_keys:
+                            lv_s = str(lv_k)
+                            s_ent = srv_slots.get(lv_s)
+                            c_ent = cli_slots.get(lv_s)
+                            if not isinstance(s_ent, dict):
+                                continue
+                            try:
+                                s_max = int(s_ent.get("max", 0) or 0)
+                                s_cur = int(s_ent.get("current", s_max) or 0)
+                                c_cur = int(c_ent.get("current", s_cur) or 0) if isinstance(c_ent, dict) else s_cur
+                            except (ValueError, TypeError):
+                                continue
+                            try:
+                                s_f_cnt = max(0, int(srv_flex.get(lv_s, 0) or 0))
+                            except (ValueError, TypeError):
+                                s_f_cnt = 0
+                            try:
+                                c_f_cnt = max(0, int(cli_flex.get(lv_s, s_f_cnt) or 0)) if lv_s in cli_flex else s_f_cnt
+                            except (ValueError, TypeError):
+                                c_f_cnt = s_f_cnt
+
+                            if stale_pre_flex_conversion and s_f_cnt > 0:
+                                m_cur = max(max(0, min(s_cur, c_cur)), min(s_cur, s_max + s_f_cnt))
+                                merged_slots[lv_s]["current"] = m_cur
+                                merged_flex[lv_s] = s_f_cnt
+                            elif accept_cli_flex and c_f_cnt > s_f_cnt:
+                                m_cur = max(0, min(s_max + c_f_cnt, c_cur))
+                                merged_slots[lv_s]["current"] = m_cur
+                                if c_f_cnt > 0:
+                                    merged_flex[lv_s] = c_f_cnt
+                            else:
+                                m_cur = max(0, min(s_cur, c_cur))
+                                merged_slots[lv_s]["current"] = m_cur
+                                eff_f = min(s_f_cnt, c_f_cnt, m_cur)
+                                if eff_f > 0:
+                                    merged_flex[lv_s] = eff_f
                         char_data["spell_slots"] = merged_slots
+                        char_data["flexible_casting_slots"] = merged_flex
                     srv_pact = existing_sheet.get("pact_slots")
                     cli_pact = char_data.get("pact_slots")
                     if isinstance(srv_pact, dict):
@@ -462,7 +594,11 @@ def handle_update_full_sheet_request(data, player, game_state):
                             except (ValueError, TypeError):
                                 pass
                         char_data["pact_slots"] = merged_pact
-                    for sc_k in ("spell_points_current", "hit_dice_current", "temp_hp"):
+                    for sc_k in (
+                        "spell_points_current", "hit_dice_current", "temp_hp",
+                        "sorcery_points_current", "superiority_dice_current", "lucky_points",
+                        "wild_shape_uses", "bardic_inspiration_current", "lay_on_hands_pool",
+                    ):
                         if sc_k in existing_sheet and existing_sheet[sc_k] is not None:
                             try:
                                 s_v = int(existing_sheet[sc_k] or 0)
@@ -485,8 +621,12 @@ def handle_update_full_sheet_request(data, player, game_state):
                                     merged_pools[dk] = {"total": s_tot, "current": max(0, min(s_cur, c_cur))}
                             char_data["hit_dice_pools"] = merged_pools
                         sync_hit_dice_pools(char_data, allow_scalar_override=True)
-                    if "spell_points_max" in existing_sheet and existing_sheet["spell_points_max"] is not None:
-                        char_data["spell_points_max"] = existing_sheet["spell_points_max"]
+                    for max_k in ("spell_points_max", "sorcery_points_max", "superiority_dice_max", "wild_shape_max"):
+                        if max_k in existing_sheet and existing_sheet[max_k] is not None:
+                            char_data[max_k] = existing_sheet[max_k]
+                    for flag_k in ("arcane_recovery_used", "natural_recovery_used", "relentless_endurance_used"):
+                        if flag_k in existing_sheet:
+                            char_data[flag_k] = bool(existing_sheet.get(flag_k)) or bool(char_data.get(flag_k))
                     if "exhaustion_level" in existing_sheet and existing_sheet["exhaustion_level"] is not None:
                         try:
                             s_ex = int(existing_sheet["exhaustion_level"] or 0)
@@ -538,6 +678,42 @@ def handle_update_full_sheet_request(data, player, game_state):
                         char_data["conditions"] = list(srv_conds)
                     elif isinstance(existing_sheet.get("conditions"), list):
                         char_data["conditions"] = list(existing_sheet["conditions"])
+                elif client_lvl > server_lvl:
+                    # Valida pact_slots e blocca slot standard non autorizzati per Warlock puri al level-up
+                    from common.character_schema import calculate_multiclass_spell_slots, calculate_pact_magic_slots
+                    cls_for_slots = char_data.get("classes") if isinstance(char_data.get("classes"), dict) and char_data.get("classes") else {
+                        str(char_data.get("char_class") or existing_sheet.get("char_class") or ""): client_lvl
+                    }
+                    calc_pact = calculate_pact_magic_slots(cls_for_slots)
+                    srv_pact = existing_sheet.get("pact_slots") if isinstance(existing_sheet.get("pact_slots"), dict) else {}
+                    cli_pact = char_data.get("pact_slots") if isinstance(char_data.get("pact_slots"), dict) else {}
+                    if calc_pact["max"] > 0:
+                        try:
+                            s_p_max = max(0, int(srv_pact.get("max", 0) or 0))
+                            s_p_cur = max(0, int(srv_pact.get("current", s_p_max) or 0))
+                        except (ValueError, TypeError):
+                            s_p_max, s_p_cur = 0, 0
+                        p_delta = max(0, int(calc_pact["max"]) - s_p_max)
+                        eff_p_cur = min(int(calc_pact["max"]), s_p_cur + p_delta)
+                        try:
+                            if "current" in cli_pact:
+                                eff_p_cur = max(0, min(eff_p_cur, int(cli_pact.get("current", eff_p_cur) or 0)))
+                        except (ValueError, TypeError):
+                            pass
+                        char_data["pact_slots"] = {
+                            "max": int(calc_pact["max"]),
+                            "current": eff_p_cur,
+                            "level": int(calc_pact["level"]),
+                        }
+                    else:
+                        char_data["pact_slots"] = {"max": 0, "current": 0, "level": 0}
+                    mc_std = calculate_multiclass_spell_slots(cls_for_slots, str(char_data.get("subclass", "") or ""))
+                    has_std_slots = any(int(v.get("max", 0) or 0) > 0 for v in mc_std.values())
+                    has_flex = isinstance(char_data.get("flexible_casting_slots"), dict) and any(
+                        int(v or 0) > 0 for v in char_data["flexible_casting_slots"].values()
+                    )
+                    if calc_pact["max"] > 0 and not has_std_slots and not has_flex:
+                        char_data["spell_slots"] = {str(i): {"max": 0, "current": 0} for i in range(1, 10)}
 
                 server_currency = existing_sheet.get("currency", {})
                 client_currency = char_data.get("currency", {})
@@ -625,13 +801,23 @@ def handle_update_full_sheet_request(data, player, game_state):
                 if "weapons" in existing_sheet and isinstance(existing_sheet["weapons"], list) and isinstance(char_data.get("weapons"), list):
                     if client_lvl <= server_lvl:
                         allowed_weapons = {str(w.get("name", "")).strip().lower() for w in existing_sheet["weapons"] if isinstance(w, dict)}
+                        allowed_source_ids = set()
                         if isinstance(char_data.get("inventory_grid"), list):
                             for inv_it in char_data["inventory_grid"]:
                                 if isinstance(inv_it, dict) and inv_it.get("name") and int(inv_it.get("qty", 1) or 0) > 0:
                                     allowed_weapons.add(str(inv_it.get("name", "")).strip().lower())
+                                    raw_sid = inv_it.get("item_id")
+                                    if isinstance(raw_sid, str) and raw_sid.strip():
+                                        allowed_source_ids.add(raw_sid.strip())
                         char_data["weapons"] = [
                             w for w in char_data["weapons"]
-                            if isinstance(w, dict) and str(w.get("name", "")).strip().lower() in allowed_weapons
+                            if isinstance(w, dict) and (
+                                str(w.get("name", "")).strip().lower() in allowed_weapons
+                                or (
+                                    isinstance(w.get("source_item_id"), str)
+                                    and w.get("source_item_id").strip() in allowed_source_ids
+                                )
+                            )
                         ]
 
                 if "spellbook" in existing_sheet and isinstance(existing_sheet["spellbook"], list) and isinstance(char_data.get("spellbook"), list):
@@ -660,24 +846,31 @@ def handle_update_full_sheet_request(data, player, game_state):
                     item_mods.get("bonus_ac", 0) != 0 or
                     item_mods.get("special_ac_base") is not None
                 )
-                prev_had_def_items = False
+                prev_calc_ac = None
                 if isinstance(existing_sheet, dict):
                     prev_mods = calculate_character_item_modifiers(existing_sheet)
-                    prev_had_def_items = (
-                        prev_mods.get("equipped_armor") is not None or
-                        prev_mods.get("has_shield", False) or
-                        prev_mods.get("bonus_ac", 0) != 0 or
-                        prev_mods.get("special_ac_base") is not None
-                    )
+                    prev_calc_ac = compute_effective_ac(existing_sheet, prev_mods)
                 calc_ac = compute_effective_ac(char_data, item_mods)
-                if has_def_items or stripped_unapproved_item or (prev_had_def_items and not has_def_items):
+                ws_now = bool((char_data.get("wild_shape") or {}).get("active")) if isinstance(char_data.get("wild_shape"), dict) else False
+                ws_prev = bool(((existing_sheet or {}).get("wild_shape") or {}).get("active")) if isinstance((existing_sheet or {}).get("wild_shape"), dict) else False
+                if is_dm:
+                    if raw_has_ac:
+                        char_data["ac"] = max(1, min(60, int(char_data.get("ac", calc_ac) or calc_ac)))
+                    elif has_def_items:
+                        char_data["ac"] = calc_ac
+                elif had_existing_sheet and prev_server_ac is not None:
+                    if preserve_reconnect:
+                        char_data["ac"] = prev_server_ac
+                    elif ws_now != ws_prev:
+                        char_data["ac"] = max(1, min(30, int(char_data.get("ac", calc_ac) or calc_ac))) if ws_now else calc_ac
+                    elif prev_calc_ac is not None and calc_ac != prev_calc_ac:
+                        char_data["ac"] = calc_ac
+                    else:
+                        char_data["ac"] = prev_server_ac
+                elif has_def_items or stripped_unapproved_item:
                     char_data["ac"] = calc_ac
-                elif had_existing_sheet and not is_dm and prev_server_ac is not None:
-                    client_ac = int(char_data.get("ac", prev_server_ac) or prev_server_ac)
-                    if client_ac > max(prev_server_ac, calc_ac):
-                        char_data["ac"] = max(prev_server_ac, calc_ac)
-                elif not is_dm and int(char_data.get("level", 1) or 1) > int((existing_sheet or {}).get("level", 1) or 1):
-                    char_data["ac"] = max(int(char_data.get("ac", calc_ac) or calc_ac), calc_ac)
+                if "ac" in char_data:
+                    char_data["armor_class"] = char_data["ac"]
             except Exception:
                 pass
 

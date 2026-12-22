@@ -9,6 +9,7 @@ stats vs attributes, currency vs gp) garantendo retrocompatibilità al 100%.
 """
 
 import copy
+import re
 from typing import Dict, Any, Optional, Tuple, List
 
 # Mapping Caratteristiche IT <-> EN
@@ -53,6 +54,121 @@ def canonical_stat_name(stat: str, lang: str = "it") -> str:
         return STAT_IT_TO_EN.get(s, s if s in CANONICAL_STATS_EN else "STR")
     return STAT_EN_TO_IT.get(s, s if s in CANONICAL_STATS_IT else "FOR")
 
+def ensure_inventory_item_id(item: Any, seen_ids: Optional[set] = None) -> Optional[str]:
+    """
+    Garantisce che un dizionario oggetto d'inventario possieda un `item_id` stabile e univoco
+    (`itm_<12hex>`). Non modifica valori non-dict.
+    """
+    if not isinstance(item, dict):
+        return None
+    import uuid
+    raw_id = item.get("item_id")
+    cur_id = str(raw_id).strip() if isinstance(raw_id, str) else ""
+    if not cur_id or (seen_ids is not None and cur_id in seen_ids):
+        cur_id = f"itm_{uuid.uuid4().hex[:12]}"
+        while seen_ids is not None and cur_id in seen_ids:
+            cur_id = f"itm_{uuid.uuid4().hex[:12]}"
+        item["item_id"] = cur_id
+    else:
+        item["item_id"] = cur_id
+    if seen_ids is not None:
+        seen_ids.add(cur_id)
+    return cur_id
+
+
+DRACONIC_ANCESTRY_TABLE: Dict[str, Dict[str, str]] = {
+    "Nero": {"name_en": "Black", "damage_type": "Acido", "damage_type_en": "Acid", "area_shape": "line", "area_it": "Linea 1,5x9 m (5x30 ft)", "area_en": "5 by 30 ft. line", "save_ability": "DES"},
+    "Blu": {"name_en": "Blue", "damage_type": "Fulmine", "damage_type_en": "Lightning", "area_shape": "line", "area_it": "Linea 1,5x9 m (5x30 ft)", "area_en": "5 by 30 ft. line", "save_ability": "DES"},
+    "Ottone": {"name_en": "Brass", "damage_type": "Fuoco", "damage_type_en": "Fire", "area_shape": "line", "area_it": "Linea 1,5x9 m (5x30 ft)", "area_en": "5 by 30 ft. line", "save_ability": "DES"},
+    "Bronzo": {"name_en": "Bronze", "damage_type": "Fulmine", "damage_type_en": "Lightning", "area_shape": "line", "area_it": "Linea 1,5x9 m (5x30 ft)", "area_en": "5 by 30 ft. line", "save_ability": "DES"},
+    "Rame": {"name_en": "Copper", "damage_type": "Acido", "damage_type_en": "Acid", "area_shape": "line", "area_it": "Linea 1,5x9 m (5x30 ft)", "area_en": "5 by 30 ft. line", "save_ability": "DES"},
+    "Oro": {"name_en": "Gold", "damage_type": "Fuoco", "damage_type_en": "Fire", "area_shape": "cone", "area_it": "Cono 4,5 m (15 ft)", "area_en": "15 ft. cone", "save_ability": "DES"},
+    "Verde": {"name_en": "Green", "damage_type": "Veleno", "damage_type_en": "Poison", "area_shape": "cone", "area_it": "Cono 4,5 m (15 ft)", "area_en": "15 ft. cone", "save_ability": "COS"},
+    "Rosso": {"name_en": "Red", "damage_type": "Fuoco", "damage_type_en": "Fire", "area_shape": "cone", "area_it": "Cono 4,5 m (15 ft)", "area_en": "15 ft. cone", "save_ability": "DES"},
+    "Argento": {"name_en": "Silver", "damage_type": "Freddo", "damage_type_en": "Cold", "area_shape": "cone", "area_it": "Cono 4,5 m (15 ft)", "area_en": "15 ft. cone", "save_ability": "COS"},
+    "Bianco": {"name_en": "White", "damage_type": "Freddo", "damage_type_en": "Cold", "area_shape": "cone", "area_it": "Cono 4,5 m (15 ft)", "area_en": "15 ft. cone", "save_ability": "COS"},
+}
+
+
+def normalize_draconic_ancestry(raw: Any) -> str:
+    """Normalizza l'ascendenza draconica (IT/EN) in una chiave canonica di DRACONIC_ANCESTRY_TABLE, o '' se assente."""
+    txt = str(raw or "").strip()
+    if not txt:
+        return ""
+    low = txt.lower()
+    for it_key, info in DRACONIC_ANCESTRY_TABLE.items():
+        if low == it_key.lower() or low == info["name_en"].lower():
+            return it_key
+    for it_key, info in DRACONIC_ANCESTRY_TABLE.items():
+        if re.search(rf"\b(?:{re.escape(it_key.lower())}|{re.escape(info['name_en'].lower())})\b", low):
+            return it_key
+    return ""
+
+
+def compute_dragonborn_breath_weapon_stats(char_or_dict: Any) -> Dict[str, Any]:
+    """
+    Calcola i parametri ufficiali D&D 5e 2014 dell'Arma a Soffio del Draconide (PHB p. 34):
+    - CD = 8 + mod COS (effettivo) + bonus di competenza (livello totale)
+    - Danni: 2d6 (lv 1-5), 3d6 (lv 6-10), 4d6 (lv 11-15), 5d6 (lv 16-20)
+    - Area e TS determinati dall'Ascendenza Draconica (10 draghi PHB)
+    - Recupero: Riposo Breve o Lungo (mai legato agli slot incantesimo)
+    """
+    from common.dnd5e_tables import entity_get_total_level
+    from common.item_modifiers import get_effective_attribute_from_dict
+
+    is_dict = isinstance(char_or_dict, dict)
+
+    def _g(k, default=None):
+        if is_dict:
+            return char_or_dict.get(k, default)
+        fs = getattr(char_or_dict, "full_sheet", None)
+        val = getattr(char_or_dict, k, None)
+        if val is not None and val != "":
+            return val
+        if isinstance(fs, dict) and k in fs:
+            return fs.get(k, default)
+        return default
+
+    raw_anc = _g("draconic_ancestry", "") or _g("subrace", "")
+    anc_key = normalize_draconic_ancestry(raw_anc) or "Rosso"
+    anc_info = DRACONIC_ANCESTRY_TABLE[anc_key]
+
+    try:
+        total_lvl = max(1, min(20, int(entity_get_total_level(char_or_dict) or _g("level", 1) or 1)))
+    except (ValueError, TypeError):
+        total_lvl = 1
+    pb = 2 + (total_lvl - 1) // 4
+
+    try:
+        con_score = int(get_effective_attribute_from_dict(char_or_dict, "COS"))
+    except Exception:
+        attrs = _g("attributes", {}) if isinstance(_g("attributes", {}), dict) else {}
+        stats = _g("stats", {}) if isinstance(_g("stats", {}), dict) else {}
+        try:
+            con_score = int(attrs.get("COS", stats.get("CON", 10)) or 10)
+        except (ValueError, TypeError):
+            con_score = 10
+    con_mod = (con_score - 10) // 2
+    save_dc = 8 + con_mod + pb
+    dice_count = 5 if total_lvl >= 16 else (4 if total_lvl >= 11 else (3 if total_lvl >= 6 else 2))
+
+    return {
+        "ancestry": anc_key,
+        "ancestry_en": anc_info["name_en"],
+        "damage_type": anc_info["damage_type"],
+        "damage_type_en": anc_info["damage_type_en"],
+        "damage_dice": f"{dice_count}d6",
+        "area_shape": anc_info["area_shape"],
+        "area_it": anc_info["area_it"],
+        "area_en": anc_info["area_en"],
+        "save_ability": anc_info["save_ability"],
+        "save_dc": save_dc,
+        "con_mod": con_mod,
+        "proficiency_bonus": pb,
+        "reset_on": "short",
+    }
+
+
 def normalize_character_dict(data: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     """
     Normalizza qualsiasi dizionario di scheda personaggio (vecchio formato, parziale o di rete)
@@ -78,6 +194,10 @@ def normalize_character_dict(data: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     clean["character_class"] = str(cls).strip()
 
     clean["race"] = str(clean.get("race") or "").strip()
+    clean["subrace"] = str(clean.get("subrace") or "").strip()
+    clean["origin_place"] = str(clean.get("origin_place") or "").strip()
+    clean["high_elf_cantrip"] = str(clean.get("high_elf_cantrip") or "").strip()
+    clean["draconic_ancestry"] = normalize_draconic_ancestry(clean.get("draconic_ancestry", ""))
     clean["subclass"] = str(clean.get("subclass") or "").strip()
     if not isinstance(clean.get("subclasses"), dict):
         clean["subclasses"] = {}
@@ -233,14 +353,112 @@ def normalize_character_dict(data: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     except (ValueError, TypeError):
         clean["hit_dice_current"] = clean["hit_dice_total"]
 
-    # 8. Inventario a Griglia (minimo 25 slot)
+    # 8. Inventario a Griglia (unica fonte autorevole, minimo 25 slot) + migrazione legacy 'inventory'
     grid = clean.get("inventory_grid")
     if not isinstance(grid, list):
         grid = [None] * 25
     else:
         while len(grid) < 25:
             grid.append(None)
+
+    seen_item_ids: set = set()
+    # Traccia gli item_id originali già presenti in grid prima di generare nuovi ID
+    orig_grid_ids: set = set()
+    orig_grid_no_id_trinkets: List[Dict[str, Any]] = []
+    for it in grid:
+        if isinstance(it, dict):
+            raw_gid = it.get("item_id")
+            if isinstance(raw_gid, str) and raw_gid.strip():
+                orig_grid_ids.add(raw_gid.strip())
+            elif str(it.get("type", "") or "").strip().lower() == "cimelio":
+                orig_grid_no_id_trinkets.append(it)
+            ensure_inventory_item_id(it, seen_item_ids)
+
+    legacy_inv = clean.get("inventory")
+    trinket_txt = str(clean.get("trinket", "") or "").strip()
+
+    def _append_to_grid(new_it: Dict[str, Any]) -> None:
+        ensure_inventory_item_id(new_it, seen_item_ids)
+        for g_i in range(len(grid)):
+            if grid[g_i] is None:
+                grid[g_i] = new_it
+                return
+        grid.append(new_it)
+
+    if isinstance(legacy_inv, str) and legacy_inv.strip():
+        already_migrated = any(
+            isinstance(it, dict) and str(it.get("name", "") or "").strip().lower() == "vecchio inv."
+            and str(it.get("desc", "") or "").strip() == legacy_inv.strip()
+            for it in grid
+        )
+        if not already_migrated:
+            _append_to_grid({
+                "name": "Vecchio Inv.",
+                "type": "Misto",
+                "desc": legacy_inv.strip(),
+                "qty": 1,
+                "container": "backpack",
+            })
+    elif isinstance(legacy_inv, list) and len(legacy_inv) > 0:
+        matched_trinket_indices: set = set()
+        for leg_it in legacy_inv:
+            if isinstance(leg_it, str):
+                s_val = leg_it.strip()
+                if not s_val:
+                    continue
+                _append_to_grid({
+                    "name": s_val,
+                    "type": "Misto",
+                    "desc": s_val,
+                    "qty": 1,
+                    "container": "backpack",
+                })
+                continue
+            if not isinstance(leg_it, dict):
+                continue
+
+            raw_lid = leg_it.get("item_id")
+            lid = raw_lid.strip() if isinstance(raw_lid, str) and raw_lid.strip() else ""
+            # 1. Assorbi solo se lo stesso item_id è già presente nella griglia
+            if lid and lid in orig_grid_ids:
+                continue
+
+            # 2. Assorbi solo il mirror storico AUD-007 del cimelio iniziale (entrambi senza item_id,
+            #    o il mirror legacy privo di item_id che combacia esattamente con il cimelio in griglia)
+            if (
+                not lid
+                and trinket_txt
+                and str(leg_it.get("type", "") or "").strip().lower() == "cimelio"
+                and str(leg_it.get("desc", "") or "").strip() == trinket_txt
+                and int(leg_it.get("qty", 1) or 1) == 1
+            ):
+                leg_name = str(leg_it.get("name", "") or "").strip()
+                absorbed = False
+                for g_i, g_it in enumerate(grid):
+                    if g_i in matched_trinket_indices or not isinstance(g_it, dict):
+                        continue
+                    if (
+                        str(g_it.get("type", "") or "").strip().lower() == "cimelio"
+                        and g_it in orig_grid_no_id_trinkets
+                        and str(g_it.get("name", "") or "").strip() == leg_name
+                        and str(g_it.get("desc", "") or "").strip() == trinket_txt
+                        and int(g_it.get("qty", 1) or 1) == 1
+                    ):
+                        # Se entrambi avevano origine senza item_id, o quello in grid è lo stesso cimelio
+                        # iniziale del wizard privo di item_id distinto, collassa 1-a-1
+                        matched_trinket_indices.add(g_i)
+                        absorbed = True
+                        break
+                if absorbed:
+                    continue
+
+            migrated_it = copy.deepcopy(leg_it)
+            migrated_it.setdefault("container", "backpack")
+            migrated_it.setdefault("qty", 1)
+            _append_to_grid(migrated_it)
+
     clean["inventory_grid"] = grid
+    clean["inventory"] = []
 
     # 9. Slot Incantesimi (1..9 con max e current)
     slots = clean.get("spell_slots")
@@ -259,6 +477,29 @@ def normalize_character_dict(data: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         else:
             norm_slots[lvl_str] = {"max": 0, "current": 0}
     clean["spell_slots"] = norm_slots
+
+    # 9b. Slot temporanei creati con Fonte di Magia (Flexible Casting, PHB p. 101)
+    raw_flex = clean.get("flexible_casting_slots")
+    norm_flex: Dict[str, int] = {}
+    if isinstance(raw_flex, dict):
+        for fk, fv in raw_flex.items():
+            fk_s = str(fk).strip()
+            if fk_s not in norm_slots:
+                continue
+            try:
+                cnt = int(fv or 0)
+            except (ValueError, TypeError):
+                cnt = 0
+            if cnt > 0:
+                clamped = min(cnt, norm_slots[fk_s]["current"])
+                if clamped > 0:
+                    norm_flex[fk_s] = clamped
+    for i in range(1, 10):
+        lvl_str = str(i)
+        overflow = max(0, norm_slots[lvl_str]["current"] - norm_slots[lvl_str]["max"])
+        if overflow > norm_flex.get(lvl_str, 0):
+            norm_flex[lvl_str] = overflow
+    clean["flexible_casting_slots"] = norm_flex
 
     # 10. Spellbook / Lista Incantesimi
     if not isinstance(clean.get("spellbook"), list):
@@ -359,6 +600,7 @@ def normalize_character_dict(data: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         clean["lucky_points"] = 0
     clean["relentless_endurance_used"] = bool(clean.get("relentless_endurance_used", False))
     clean["arcane_recovery_used"] = bool(clean.get("arcane_recovery_used", False))
+    clean["natural_recovery_used"] = bool(clean.get("natural_recovery_used", False))
 
     # 14. Risorse e Privilegi di Classe Specifici 5e RAW
     # Forma Selvatica (Wild Shape - Druido PHB p. 66)
@@ -458,9 +700,12 @@ def normalize_character_dict(data: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         p_cur = max(0, min(p_max, int(raw_pact.get("current", p_max) if raw_pact.get("current") is not None else p_max)))
         p_lvl = max(0, min(5, int(raw_pact.get("level", calc_pact.get("level", 1) if p_max > 0 else 0) or 0)))
         if calc_pact["max"] > p_max:
+            delta_p = calc_pact["max"] - p_max
             p_max = calc_pact["max"]
             p_lvl = calc_pact["level"]
-            p_cur = min(p_max, max(0, p_cur))
+            p_cur = min(p_max, max(0, p_cur) + delta_p)
+        elif calc_pact["level"] > p_lvl and calc_pact["max"] > 0:
+            p_lvl = calc_pact["level"]
         clean["pact_slots"] = {"max": p_max, "current": p_cur, "level": p_lvl}
     else:
         clean["pact_slots"] = dict(calc_pact)
@@ -522,7 +767,8 @@ def normalize_character_dict(data: Optional[Dict[str, Any]]) -> Dict[str, Any]:
             cr["action_surge"] = (fighter_lvl == 0)
 
     if barb_lvl > 0:
-        rage_by_lvl = 99 if barb_lvl >= 20 else (6 if barb_lvl >= 17 else (5 if barb_lvl >= 12 else (4 if barb_lvl >= 6 else (3 if barb_lvl >= 3 else 2))))
+        rage_by_lvl = compute_barbarian_rage_max_for_level(barb_lvl)
+        has_rmax_key = "rage_max" in cr and cr.get("rage_max") is not None
         try:
             old_rmax = int(cr.get("rage_max") or 0)
         except (ValueError, TypeError):
@@ -530,16 +776,37 @@ def normalize_character_dict(data: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         eff_rmax = max(rage_by_lvl, old_rmax)
         if "rage_current" in cr and cr.get("rage_current") is not None:
             try:
-                r_cur = max(0, min(eff_rmax, int(cr.get("rage_current") or 0)))
+                raw_rcur = int(cr.get("rage_current") or 0)
             except (ValueError, TypeError):
+                raw_rcur = eff_rmax
+            if old_rmax > 0:
+                if eff_rmax > old_rmax:
+                    r_cur = min(eff_rmax, max(0, raw_rcur) + (eff_rmax - old_rmax))
+                else:
+                    r_cur = max(0, min(eff_rmax, raw_rcur))
+            elif has_rmax_key and old_rmax == 0 and raw_rcur == 0:
                 r_cur = eff_rmax
+            else:
+                r_cur = max(0, min(eff_rmax, raw_rcur))
         else:
             r_cur = eff_rmax
         cr["rage_max"] = eff_rmax
         cr["rage_current"] = r_cur
+    elif has_explicit_rage_feature(clean):
+        try:
+            raw_rmax = int(cr.get("rage_max") or 0)
+        except (ValueError, TypeError):
+            raw_rmax = 0
+        eff_rmax = raw_rmax if raw_rmax > 0 else compute_barbarian_rage_max(clean)
+        try:
+            r_cur = int(cr.get("rage_current", eff_rmax) if cr.get("rage_current") is not None else eff_rmax)
+        except (ValueError, TypeError):
+            r_cur = eff_rmax
+        cr["rage_max"] = max(0, eff_rmax)
+        cr["rage_current"] = max(0, min(cr["rage_max"], r_cur))
     else:
-        cr["rage_max"] = int(cr.get("rage_max", 0) if cr.get("rage_max") is not None else 0)
-        cr["rage_current"] = int(cr.get("rage_current", 0) if cr.get("rage_current") is not None else 0)
+        cr["rage_max"] = 0
+        cr["rage_current"] = 0
     clean["class_resources"] = cr
 
     if not isinstance(clean.get("custom_resources"), list):
@@ -566,6 +833,38 @@ def normalize_character_dict(data: Optional[Dict[str, Any]]) -> Dict[str, Any]:
                 if not has_explicit_as_cur:
                     cr["action_surge_current"] = res_item["current"]
                     cr["action_surge"] = (res_item["current"] > 0)
+
+    # 18. TASK-049: Migra 'Arma a Soffio (Razza)' legacy fuori da spellbook in custom_resources (1/riposo breve)
+    _race_l = str(clean.get("race", "") or "").strip().lower()
+    if "draconid" in _race_l or "dragonborn" in _race_l:
+        if isinstance(clean.get("spellbook"), list):
+            clean["spellbook"] = [
+                sp for sp in clean["spellbook"]
+                if not (
+                    isinstance(sp, dict)
+                    and (
+                        str(sp.get("racial_feature", "") or "").strip().lower() == "breath_weapon"
+                        or str(sp.get("name", "") or "").strip().lower() in ("arma a soffio (razza)", "breath weapon (race)")
+                    )
+                )
+            ]
+        has_bw_res = any(
+            isinstance(r, dict)
+            and (
+                str(r.get("racial_feature", "") or "").strip().lower() == "breath_weapon"
+                or str(r.get("name", "") or "").strip().lower() in ("arma a soffio", "breath weapon")
+            )
+            for r in clean["custom_resources"]
+        )
+        if not has_bw_res:
+            clean["custom_resources"].append({
+                "name": "Arma a Soffio",
+                "current": 1,
+                "max": 1,
+                "reset_on": "short",
+                "origin": "racial",
+                "racial_feature": "breath_weapon",
+            })
 
     if isinstance(clean.get("_extra_fields"), dict):
         clean["_extra_fields"] = {
@@ -795,6 +1094,374 @@ _CLASS_MULTICLASS_PROFS = {
 }
 
 
+_SUBRACE_PREVIEW_BLOCK_RE = re.compile(
+    r"🌿\s*(?:Sottorazze\s*&\s*Varianti|Subraces\s*&\s*Variants):[\s\S]*?(?=\n\n(?:Tratti classe:|Class Features:|---)|\Z)",
+    re.IGNORECASE,
+)
+
+_CLASS_PREVIEW_BLOCK_RE = re.compile(
+    r"🔮\s*(?:Archetipi\s+Futuri\s*\(Sottoclassi\)|Future\s+Archetypes\s*\(Subclasses\)):[\s\S]*?(?=\n\n(?:Tratti classe:|Class Features:|---)|\Z)",
+    re.IGNORECASE,
+)
+
+_EXPLICIT_RAGE_NAMES = frozenset({
+    "ira",
+    "rage",
+    "ira (rage)",
+    "ira barbarica",
+    "barbarian rage",
+    "furia barbarica",
+})
+
+_EXPLICIT_RAGE_TEXT_RE = re.compile(
+    r"\b(?:ira\s+barbarica|barbarian\s+rage)\b",
+    re.IGNORECASE,
+)
+
+_WEAPON_MASTER_RE = re.compile(
+    r"(?:(?<!great\s)(?<!polearm\s)\bweapon\s+master\b|\bmaestro\s+d(?:'|elle\s+)armi(?!\s+(?:possenti|astate|su\s+asta))\b)",
+    re.IGNORECASE,
+)
+
+# Canonical bilingual PHB 2014 weapons: ordered longest/most specific first.
+# Tuples of (canonical_key, category, tuple_of_aliases).
+_CANONICAL_WEAPONS_TABLE: Tuple[Tuple[str, str, Tuple[str, ...]], ...] = (
+    # Special
+    ("unarmed", "simple", ("colpo senz'armi", "attacco senz'armi", "senz'armi", "unarmed strike", "unarmed")),
+    ("improvised", "improvised", ("arma improvvisata", "improvvisat", "improvised weapon", "improvised")),
+    # Martial melee (specific first)
+    ("greatsword", "martial", ("spada a due mani", "spadone", "greatsword")),
+    ("longsword", "martial", ("spada lunga", "longsword", "spada del sole", "sun blade", "moonblade", "blackrazor", "vendicatrice sacra", "holy avenger", "vorpal", "defender", "difensore")),
+    ("shortsword", "martial", ("spada corta", "spade corte", "shortsword")),
+    ("greataxe", "martial", ("ascia bipenne", "bipenne", "greataxe", "asce bipenni")),
+    ("battleaxe", "martial", ("ascia da battaglia", "battleaxe", "asce da battaglia")),
+    ("warhammer", "martial", ("martello da guerra", "warhammer", "whelm", "dwarven thrower", "lancianano")),
+    ("war pick", "martial", ("piccone da guerra", "war pick")),
+    ("morningstar", "martial", ("stella del mattino", "morningstar")),
+    ("flail", "martial", ("mazzafrusto", "mazzeranga", "correggiato", "flail")),
+    ("halberd", "martial", ("alabarda", "halberd")),
+    ("glaive", "martial", ("falcione", "giusarma", "glaive")),
+    ("lance", "martial", ("lancia da cavaliere", "lance")),
+    ("pike", "martial", ("picca", "pike")),
+    ("maul", "martial", ("maglio", "maul", "hammer of thunderbolts")),
+    ("rapier", "martial", ("stocco", "rapier")),
+    ("scimitar", "martial", ("scimitarra", "scimitar", "scimitarre")),
+    ("trident", "martial", ("tridente", "trident", "wave")),
+    ("whip", "martial", ("frusta", "whip")),
+    # Martial ranged
+    ("hand crossbow", "martial", ("balestra a mano", "hand crossbow")),
+    ("heavy crossbow", "martial", ("balestra pesante", "heavy crossbow")),
+    ("longbow", "martial", ("arco lungo", "longbow", "oathbow")),
+    ("blowgun", "martial", ("cerbottana", "blowgun")),
+    ("net", "martial", ("rete", "net")),
+    # Simple melee (specific first)
+    ("greatclub", "simple", ("randello pesante", "randello grande", "clava pesante", "greatclub")),
+    ("handaxe", "simple", ("ascia da lancio", "asce da lancio", "ascia da mano", "ascia leggera", "accetta", "handaxe")),
+    ("light hammer", "simple", ("martello leggero", "martelli leggeri", "light hammer")),
+    ("quarterstaff", "simple", ("bastone ferrato", "quarterstaff")),
+    ("club", "simple", ("randello", "clava", "club")),
+    ("dagger", "simple", ("pugnale", "pugnali", "dagger")),
+    ("javelin", "simple", ("giavellotto", "giavellotti", "javelin")),
+    ("mace", "simple", ("mazza da guerra", "mazza", "mace")),
+    ("sickle", "simple", ("falcetto", "sickle")),
+    ("spear", "simple", ("lancia", "lance corte", "spear")),
+    # Simple ranged
+    ("light crossbow", "simple", ("balestra leggera", "light crossbow")),
+    ("shortbow", "simple", ("arco corto", "shortbow")),
+    ("sling", "simple", ("fionda", "sling")),
+    ("dart", "simple", ("dardo", "dardi", "dart")),
+)
+
+
+def canonicalize_weapon_key(weapon_name: str, weapon_props: Optional[List[str]] = None) -> Tuple[Optional[str], str]:
+    """
+    Risolve nome/proprietà di un'arma (IT/EN) in (chiave_canonica_PHB, categoria).
+    categoria in {'simple', 'martial', 'improvised', 'unknown'}.
+    """
+    w_low = str(weapon_name or "").strip().lower()
+    if w_low:
+        for canon_key, cat, aliases in _CANONICAL_WEAPONS_TABLE:
+            for alias in aliases:
+                if alias in w_low:
+                    return canon_key, cat
+        # Fallback for generic 'ascia' / 'axe' (PHB Handaxe when not Battleaxe/Greataxe)
+        if re.search(r"\b(?:ascia|asce|axe|axes)\b", w_low):
+            return "handaxe", "simple"
+        # Fallback for generic 'spada' / 'sword' -> Longsword (martial) unless specified
+        if re.search(r"\b(?:spada|sword)\b", w_low):
+            return "longsword", "martial"
+    props_blob = " ".join(str(p or "").lower() for p in (weapon_props or []))
+    if any(k in props_blob for k in ("marzial", "martial", "da guerra")):
+        return None, "martial"
+    if any(k in props_blob for k in ("semplic", "simple")):
+        return None, "simple"
+    return None, "unknown"
+
+
+def _extract_weapon_master_profs(text_sources: List[str]) -> Tuple[bool, List[str]]:
+    """
+    Riconosce il talento Weapon Master / Maestro d'Armi evitando falsi positivi
+    con Great Weapon Master (Maestro d'Armi Possenti) e Polearm Master (Maestro delle Armi su Asta).
+    Ritorna (has_weapon_master, specific_weapon_keys).
+    """
+    found = False
+    specific: List[str] = []
+    for raw in text_sources:
+        s = str(raw or "")
+        if not s:
+            continue
+        for m in _WEAPON_MASTER_RE.finditer(s):
+            found = True
+            tail = s[m.end():m.end() + 140]
+            m_paren = re.match(r"\s*\(([^)]+)\)", tail)
+            if m_paren:
+                inner = m_paren.group(1).strip()
+                parts = re.split(r"[,;/]|\be\b|\band\b", inner, flags=re.IGNORECASE)
+                for part in parts:
+                    p_clean = part.strip().lower()
+                    if not p_clean or p_clean in ("weapon master", "maestro d'armi", "maestro delle armi"):
+                        continue
+                    c_key, _ = canonicalize_weapon_key(p_clean)
+                    if c_key and c_key not in specific:
+                        specific.append(c_key)
+    return found, specific
+
+
+def has_dwarven_toughness(char_or_dict: Any) -> bool:
+    """
+    Verifica se il personaggio possiede Tenacia Nanica / Dwarven Toughness (+1 PF max/livello, PHB p. 20).
+    Gestisce sia personaggi moderni con `subrace` esplicita sia personaggi legacy senza `subrace`,
+    evitando falsi positivi causati dal testo catalogo 'Sottorazze & Varianti' di RACES['Nano']['desc'].
+    """
+    def _g(k, default=None):
+        if isinstance(char_or_dict, dict):
+            return char_or_dict.get(k, default)
+        return getattr(char_or_dict, k, default)
+
+    subrace_low = str(_g("subrace", "") or "").strip().lower()
+    race_low = str(_g("race", "") or "").strip().lower()
+
+    if subrace_low:
+        if "colline" in subrace_low or "hill" in subrace_low:
+            return True
+        if any(k in subrace_low for k in ("montagn", "mountain", "duergar", "grigio", "gray", "grey")):
+            return False
+        # Any other explicit subrace cannot implicitly be Hill Dwarf
+        return False
+
+    if "colline" in race_low or "hill dwarf" in race_low or ("hill" in race_low and ("nano" in race_low or "dwarf" in race_low)):
+        return True
+    if any(k in race_low for k in ("montagn", "mountain", "duergar")):
+        return False
+
+    # Legacy fallback when subrace is empty
+    dt_keys = ("tenacia nanica", "robustezza nanica", "dwarven toughness")
+    traits = _g("traits", []) or []
+    if isinstance(traits, (list, tuple, set)):
+        for t in traits:
+            t_low = str(t or "").lower()
+            if any(k in t_low for k in dt_keys):
+                return True
+
+    feats_raw = str(_g("features", "") or "")
+    if feats_raw:
+        stripped = _SUBRACE_PREVIEW_BLOCK_RE.sub("", feats_raw).lower()
+        if any(k in stripped for k in dt_keys):
+            return True
+
+    flist = _g("features_list", []) or []
+    if isinstance(flist, list) and flist:
+        fl_texts = []
+        for entry in flist:
+            if isinstance(entry, dict):
+                fl_texts.append(f"{entry.get('name', '')} {entry.get('desc', '')}".lower())
+            else:
+                fl_texts.append(str(entry or "").lower())
+        has_catalog_preview = any("nano delle montagne (+2" in t or "mountain dwarf (+2" in t for t in fl_texts)
+        for t in fl_texts:
+            if has_catalog_preview and ("nano delle colline (+1 saggezza" in t or "hill dwarf (+1 wisdom" in t):
+                continue
+            if any(k in t for k in dt_keys):
+                return True
+
+    return False
+
+
+def compute_barbarian_rage_max_for_level(barb_lvl: int) -> int:
+    """Ritorna il numero massimo di usi di Ira Barbarica per livello da Barbaro (PHB p. 48)."""
+    try:
+        lvl = int(barb_lvl or 0)
+    except (ValueError, TypeError):
+        return 0
+    if lvl <= 0:
+        return 0
+    if lvl >= 20:
+        return 99
+    if lvl >= 17:
+        return 6
+    if lvl >= 12:
+        return 5
+    if lvl >= 6:
+        return 4
+    if lvl >= 3:
+        return 3
+    return 2
+
+
+def has_explicit_rage_feature(char_or_dict: Any) -> bool:
+    """Verifica se un personaggio possiede Ira Barbarica (livello Barbaro o privilegio esplicito)."""
+    from common.dnd5e_tables import entity_get_class_level, _extract_attr_or_key
+
+    if entity_get_class_level(char_or_dict, "barbar", "barbarian") >= 1:
+        return True
+
+    def _check_named_entries(entries: Any) -> bool:
+        if not isinstance(entries, (list, tuple, set)):
+            return False
+        for item in entries:
+            if isinstance(item, dict):
+                nm = str(item.get("name", "") or "").strip().lower()
+                if nm in _EXPLICIT_RAGE_NAMES or _EXPLICIT_RAGE_TEXT_RE.search(nm):
+                    return True
+                desc = str(item.get("desc", "") or "").strip()
+                if desc and _EXPLICIT_RAGE_TEXT_RE.search(desc):
+                    return True
+            else:
+                s_val = str(item or "").strip().lower()
+                if s_val in _EXPLICIT_RAGE_NAMES or _EXPLICIT_RAGE_TEXT_RE.search(s_val):
+                    return True
+        return False
+
+    if _check_named_entries(_extract_attr_or_key(char_or_dict, "custom_resources", None)):
+        return True
+    if _check_named_entries(_extract_attr_or_key(char_or_dict, "features_list", None)):
+        return True
+    if _check_named_entries(_extract_attr_or_key(char_or_dict, "traits", None)):
+        return True
+    if _check_named_entries(_extract_attr_or_key(char_or_dict, "feats", None)):
+        return True
+
+    feats_raw = str(_extract_attr_or_key(char_or_dict, "features", "") or "")
+    if feats_raw:
+        stripped = _CLASS_PREVIEW_BLOCK_RE.sub("", feats_raw)
+        if _EXPLICIT_RAGE_TEXT_RE.search(stripped):
+            return True
+    return False
+
+
+def compute_barbarian_rage_max(char_or_dict: Any) -> int:
+    """Calcola gli usi massimi di Ira per Barbaro (o risorsa esplicita alternativa); 0 per tutti gli altri."""
+    from common.dnd5e_tables import entity_get_class_level, _extract_attr_or_key
+
+    barb_lvl = entity_get_class_level(char_or_dict, "barbar", "barbarian")
+    if barb_lvl > 0:
+        return compute_barbarian_rage_max_for_level(barb_lvl)
+    if has_explicit_rage_feature(char_or_dict):
+        cr = _extract_attr_or_key(char_or_dict, "class_resources", None)
+        if isinstance(cr, dict):
+            try:
+                rm = int(cr.get("rage_max") or 0)
+            except (ValueError, TypeError):
+                rm = 0
+            if rm > 0:
+                return rm
+        cust = _extract_attr_or_key(char_or_dict, "custom_resources", None)
+        if isinstance(cust, list):
+            for item in cust:
+                if isinstance(item, dict):
+                    nm = str(item.get("name", "") or "").strip().lower()
+                    if nm in _EXPLICIT_RAGE_NAMES or _EXPLICIT_RAGE_TEXT_RE.search(nm):
+                        try:
+                            cm = int(item.get("max") or 0)
+                        except (ValueError, TypeError):
+                            cm = 0
+                        if cm > 0:
+                            return cm
+        return 2
+    return 0
+
+
+def get_arcane_recovery_wizard_level(char_or_dict: Any) -> int:
+    """Ritorna il livello da Mago valido per Recupero Arcano (PHB p. 115), altrimenti 0."""
+    from common.dnd5e_tables import entity_get_class_level
+    return int(entity_get_class_level(char_or_dict, "mago", "wizard") or 0)
+
+
+def has_arcane_recovery(char_or_dict: Any) -> bool:
+    """True solo se il personaggio possiede almeno 1 livello da Mago."""
+    return get_arcane_recovery_wizard_level(char_or_dict) >= 1
+
+
+def get_natural_recovery_druid_level(char_or_dict: Any) -> int:
+    """Ritorna il livello da Druido valido per Recupero Naturale (Circolo della Terra Lv 2+, PHB p. 68), altrimenti 0."""
+    from common.dnd5e_tables import entity_get_class_level, _extract_attr_or_key
+
+    dr_lvl = int(entity_get_class_level(char_or_dict, "druido", "druid") or 0)
+    if dr_lvl < 2:
+        return 0
+
+    subclasses = _extract_attr_or_key(char_or_dict, "subclasses", None)
+    if isinstance(subclasses, dict):
+        for ck, cv in subclasses.items():
+            c_low = str(ck or "").lower()
+            if "druido" in c_low or "druid" in c_low:
+                sv_low = str(cv or "").strip().lower()
+                if sv_low:
+                    return dr_lvl if ("terra" in sv_low or "land" in sv_low) else 0
+
+    subclass_low = str(_extract_attr_or_key(char_or_dict, "subclass", "") or "").strip().lower()
+    if subclass_low:
+        if "terra" in subclass_low or "land" in subclass_low:
+            return dr_lvl
+        return 0
+
+    # Legacy fallback when both subclasses['Druido'] and subclass are empty.
+    nr_keys = ("circolo della terra", "circle of the land", "recupero naturale", "natural recovery")
+
+    cust = _extract_attr_or_key(char_or_dict, "custom_resources", None)
+    if isinstance(cust, list):
+        for item in cust:
+            if isinstance(item, dict):
+                nm = str(item.get("name", "") or "").strip().lower()
+                if nm in ("recupero naturale", "natural recovery"):
+                    return dr_lvl
+
+    traits = _extract_attr_or_key(char_or_dict, "traits", None)
+    if isinstance(traits, (list, tuple, set)):
+        for t in traits:
+            t_low = str(t or "").lower()
+            if any(k in t_low for k in nr_keys):
+                return dr_lvl
+
+    feats_raw = str(_extract_attr_or_key(char_or_dict, "features", "") or "")
+    if feats_raw:
+        stripped = _CLASS_PREVIEW_BLOCK_RE.sub("", feats_raw).lower()
+        if any(k in stripped for k in nr_keys):
+            return dr_lvl
+
+    flist = _extract_attr_or_key(char_or_dict, "features_list", None)
+    if isinstance(flist, list) and flist:
+        fl_texts = []
+        for entry in flist:
+            if isinstance(entry, dict):
+                fl_texts.append(f"{entry.get('name', '')} {entry.get('desc', '')}".lower())
+            else:
+                fl_texts.append(str(entry or "").lower())
+        has_catalog_preview = any("circolo della luna (" in t or "circle of the moon (" in t for t in fl_texts)
+        for t in fl_texts:
+            if has_catalog_preview and ("circolo della terra (" in t or "circle of the land (" in t):
+                continue
+            if any(k in t for k in nr_keys):
+                return dr_lvl
+
+    return 0
+
+
+def has_natural_recovery(char_or_dict: Any) -> bool:
+    """True solo per Druido del Circolo della Terra Lv 2+."""
+    return get_natural_recovery_druid_level(char_or_dict) >= 2
+
+
 def compute_character_proficiencies(char_or_dict: Any) -> Dict[str, list]:
     """Calcola competenze in armature, armi e strumenti (Classe iniziale, Multiclasse PHB p.164, Sottoclasse, Razza, Talenti)."""
     def _g(k, default=None):
@@ -823,42 +1490,67 @@ def compute_character_proficiencies(char_or_dict: Any) -> Dict[str, list]:
                         tools.append(tl)
                 break
 
-    sub_low = str(_g("subclass", "") or "").lower()
+    sub_parts = [str(_g("subclass", "") or "")]
+    subclasses_map = _g("subclasses", None)
+    if isinstance(subclasses_map, dict):
+        sub_parts.extend(str(v or "") for v in subclasses_map.values())
+    sub_low = " ".join(sub_parts).lower()
     if any(k in sub_low for k in ("vita", "life", "tempesta", "tempest", "guerra", "war", "natura", "nature", "forgia", "forge", "ordine", "order")):
         armor.update(["light", "medium", "heavy"])
         if any(k in sub_low for k in ("tempesta", "tempest", "guerra", "war")):
             weapons.add("martial")
-    if any(k in sub_low for k in ("valore", "valor", "lama", "swords", "hexblade", "lama maledetta")):
+    if any(k in sub_low for k in ("valore", "valor", "collegio delle spade", "college of swords", "hexblade", "lama maledetta")):
         armor.update(["medium", "shields"])
+        weapons.add("martial")
+    if any(k in sub_low for k in ("fabbro da battaglia", "battle smith")):
         weapons.add("martial")
     if any(k in sub_low for k in ("cantore della lama", "bladesing")):
         armor.add("light")
 
     race_low = str(_g("race", "") or "").lower()
     subrace_low = str(_g("subrace", "") or "").lower()
+    feat_txt_raw = str(_g("features", "") or "")
+    feat_txt = " ".join(str(f.get("name", f) if isinstance(f, dict) else f).lower() for f in (_g("feats", []) or []))
+    feat_txt += " " + feat_txt_raw.lower()
     if "nano" in race_low or "dwarf" in race_low:
         weapons.update(["battleaxe", "handaxe", "light hammer", "warhammer"])
         if "montagn" in race_low or "mountain" in race_low or "montagn" in subrace_low or "mountain" in subrace_low:
             armor.update(["light", "medium"])
-    if "elf" in race_low or "drow" in race_low:
+    is_half_elf = ("mezzelf" in race_low or "half-elf" in race_low or "half elf" in race_low)
+    has_elf_weapon_training = any(k in feat_txt for k in ("armi elfiche", "elf weapon training", "elven weapon training"))
+    if ("elf" in race_low or "drow" in race_low) and (not is_half_elf or has_elf_weapon_training):
         if "drow" in race_low or "drow" in subrace_low or "oscuro" in subrace_low:
             weapons.update(["rapier", "shortsword", "hand crossbow"])
         else:
             weapons.update(["longsword", "shortsword", "shortbow", "longbow"])
+    if "githyanki" in race_low:
+        weapons.update(["shortsword", "longsword", "greatsword"])
     if "hobgoblin" in race_low:
         armor.add("light")
 
     feats = _g("feats", []) or []
-    feat_txt = " ".join(str(f.get("name", f) if isinstance(f, dict) else f).lower() for f in feats)
-    feat_txt += " " + str(_g("features", "") or "").lower()
+    feat_sources = [str(f.get("name", f) if isinstance(f, dict) else f) for f in feats]
+    flist = _g("features_list", []) or []
+    for f in flist:
+        if isinstance(f, dict):
+            feat_sources.append(f"{f.get('name', '')} {f.get('desc', '')}")
+        else:
+            feat_sources.append(str(f))
+    if feat_txt_raw:
+        feat_sources.append(feat_txt_raw)
+
     if "lightly armored" in feat_txt or "armature leggere" in feat_txt:
         armor.add("light")
     if "moderately armored" in feat_txt or "armature medie" in feat_txt:
         armor.update(["medium", "shields"])
     if "heavily armored" in feat_txt or "armature pesanti" in feat_txt:
         armor.add("heavy")
-    if "weapon master" in feat_txt or "maestro d'armi" in feat_txt:
-        weapons.add("martial")
+    has_wm, wm_weapons = _extract_weapon_master_profs(feat_sources)
+    if has_wm:
+        if wm_weapons:
+            weapons.update(wm_weapons)
+        else:
+            weapons.update(["simple", "martial"])
 
     return {"armor": sorted(armor), "weapons": sorted(weapons), "tools": tools}
 
@@ -887,13 +1579,30 @@ def consume_spell_or_pact_slot(sheet_or_char: Any, min_level: int, prefer_pact: 
     def _try_standard():
         if isinstance(slots, dict):
             for s_lvl in range(lvl_req, 10):
-                s_info = slots.get(str(s_lvl))
+                s_key = str(s_lvl)
+                s_info = slots.get(s_key)
+                consumed = False
+                rem = 0
+                mx = 0
                 if isinstance(s_info, dict) and s_info.get("current", 0) > 0:
                     s_info["current"] -= 1
-                    return True, f"Slot Incantesimo {s_lvl}° livello (rimasti {s_info['current']}/{s_info.get('max', 0)})"
+                    rem = s_info["current"]
+                    mx = s_info.get("max", 0)
+                    consumed = True
                 elif isinstance(s_info, list) and len(s_info) >= 2 and s_info[0] > 0:
                     s_info[0] -= 1
-                    return True, f"Slot Incantesimo {s_lvl}° livello (rimasti {s_info[0]}/{s_info[1]})"
+                    rem = s_info[0]
+                    mx = s_info[1]
+                    consumed = True
+                if consumed:
+                    flex = sheet_or_char.get("flexible_casting_slots") if is_dict else getattr(sheet_or_char, "flexible_casting_slots", None)
+                    if isinstance(flex, dict) and s_key in flex:
+                        new_t = min(max(0, int(flex.get(s_key, 0) or 0) - 1), max(0, int(rem)))
+                        if new_t > 0:
+                            flex[s_key] = new_t
+                        else:
+                            flex.pop(s_key, None)
+                    return True, f"Slot Incantesimo {s_lvl}° livello (rimasti {rem}/{mx})"
         return False, ""
 
     if prefer_pact:
@@ -1039,13 +1748,16 @@ def restore_entity_rest_resources(entity_or_sheet: Any, rest_type: str = "short"
         if sheet is not None:
             cr = sheet.get("class_resources")
             if isinstance(cr, dict):
+                src_entity = obj if obj is not None else sheet
                 if barb_lvl > 0:
-                    max_rage = 99 if barb_lvl >= 20 else (6 if barb_lvl >= 17 else (5 if barb_lvl >= 12 else (4 if barb_lvl >= 6 else (3 if barb_lvl >= 3 else 2))))
+                    max_rage = compute_barbarian_rage_max_for_level(barb_lvl)
+                elif has_explicit_rage_feature(src_entity):
+                    max_rage = compute_barbarian_rage_max(src_entity)
                 else:
-                    max_rage = int(cr.get("rage_max", 0) or 0)
+                    max_rage = 0
                 cr["rage_max"] = max_rage
                 cr["rage_current"] = max_rage
-                if barb_lvl > 0:
+                if max_rage > 0:
                     restored.append(f"Ira Barbarica ({max_rage}/{max_rage})")
 
             slots = sheet.get("spell_slots")
@@ -1055,6 +1767,9 @@ def restore_entity_rest_resources(entity_or_sheet: Any, rest_type: str = "short"
                         sl_data["current"] = int(sl_data.get("max", 0) or 0)
                     elif isinstance(sl_data, list) and len(sl_data) >= 2:
                         sl_data[0] = int(sl_data[1] or 0)
+            sheet["flexible_casting_slots"] = {}
+            if obj is not None and hasattr(obj, "flexible_casting_slots"):
+                obj.flexible_casting_slots = {}
 
             sp_sorc_max = int(sheet.get("sorcery_points_max", 0) or 0)
             if sp_sorc_max > 0:
@@ -1092,6 +1807,10 @@ def restore_entity_rest_resources(entity_or_sheet: Any, rest_type: str = "short"
                 sheet["arcane_recovery_used"] = False
                 if obj is not None:
                     obj.arcane_recovery_used = False
+            if "natural_recovery_used" in sheet or (obj is not None and hasattr(obj, "natural_recovery_used")):
+                sheet["natural_recovery_used"] = False
+                if obj is not None:
+                    obj.natural_recovery_used = False
             if "benign_transposition_used" in sheet or (obj is not None and hasattr(obj, "benign_transposition_used")):
                 sheet["benign_transposition_used"] = False
                 if obj is not None:

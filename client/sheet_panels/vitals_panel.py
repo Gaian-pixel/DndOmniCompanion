@@ -251,15 +251,12 @@ class VitalsPanel:
         btn_roll_all = ttk.Button(btn_row, text=_t("sheet_short_rest_spend_all"), command=roll_all)
         btn_roll_all.pack(side=tk.LEFT, padx=(0, 6))
 
-        from common.dnd5e_tables import entity_get_class_level
-        char_cls = str(getattr(sheet.character, "char_class", "")).lower()
-        wiz_lvl = entity_get_class_level(sheet.character, "mago", "wizard")
-        is_wiz = (wiz_lvl > 0) or any(k in char_cls for k in ("mago", "wizard"))
-        if is_wiz and not getattr(sheet.character, "arcane_recovery_used", False):
+        from common.character_schema import get_arcane_recovery_wizard_level, get_natural_recovery_druid_level
+        wiz_lvl = get_arcane_recovery_wizard_level(sheet.character)
+        if wiz_lvl > 0 and not getattr(sheet.character, "arcane_recovery_used", False):
             def do_arcane_rec():
                 import math
-                lvl = wiz_lvl if wiz_lvl > 0 else int(getattr(sheet.character, "level", 1) or 1)
-                max_rec = math.ceil(lvl / 2)
+                max_rec = math.ceil(wiz_lvl / 2)
                 rec_dict = {}
                 remaining = max_rec
                 for s_i in range(1, 6):
@@ -294,6 +291,46 @@ class VitalsPanel:
 
             btn_arcane = ttk.Button(btn_row, text="✨ Recupero Arcano", command=do_arcane_rec, style="Gold.TButton")
             btn_arcane.pack(side=tk.LEFT, padx=(0, 6))
+
+        land_dr_lvl = get_natural_recovery_druid_level(sheet.character)
+        if land_dr_lvl >= 2 and not getattr(sheet.character, "natural_recovery_used", False):
+            def do_natural_rec():
+                import math
+                max_rec = math.ceil(land_dr_lvl / 2)
+                rec_dict = {}
+                remaining = max_rec
+                for s_i in range(1, 6):
+                    s_str = str(s_i)
+                    slot = sheet.character.spell_slots.get(s_str, {})
+                    cur = slot.get("current", 0) if isinstance(slot, dict) else (slot[0] if isinstance(slot, list) and len(slot) >= 2 else 0)
+                    mx = slot.get("max", 0) if isinstance(slot, dict) else (slot[1] if isinstance(slot, list) and len(slot) >= 2 else 0)
+                    missing = max(0, mx - cur)
+                    while missing > 0 and remaining >= s_i:
+                        rec_dict[s_i] = rec_dict.get(s_i, 0) + 1
+                        missing -= 1
+                        remaining -= s_i
+                if rec_dict:
+                    ok, msg = sheet.character.natural_recovery(rec_dict)
+                    if ok:
+                        if sheet.manager:
+                            sheet.manager.update_character(sheet.character)
+                        if hasattr(sheet, "load_data"):
+                            try:
+                                sheet.load_data()
+                            except Exception:
+                                pass
+                        if hasattr(sheet, "on_save_callback") and sheet.on_save_callback:
+                            try:
+                                sheet.on_save_callback(sheet.character)
+                            except Exception:
+                                pass
+                        log_msg(f"🌿 {msg}")
+                        btn_natural.config(state=tk.DISABLED)
+                else:
+                    messagebox.showinfo("Recupero Naturale", f"Nessuno slot incantesimo (1°-5°) da recuperare (Max recuperabile: {max_rec} livelli).", parent=win)
+
+            btn_natural = ttk.Button(btn_row, text="🌿 Recupero Naturale", command=do_natural_rec, style="Gold.TButton")
+            btn_natural.pack(side=tk.LEFT, padx=(0, 6))
 
         btn_finish = ttk.Button(btn_row, text=_t("sheet_short_rest_finish"), command=finish_rest)
         btn_finish.pack(side=tk.RIGHT)

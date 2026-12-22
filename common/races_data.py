@@ -18,6 +18,7 @@ RACES: Dict[str, Dict[str, Any]] = {
     "Umano": {
         "icon": "👤",
         "bonuses": {"FOR": 1, "DES": 1, "COS": 1, "INT": 1, "SAG": 1, "CAR": 1},
+        "racial_features": ["versatility"],
         "bonuses_display": "+1 a Tutte le Caratteristiche (FOR, DES, COS, INT, SAG, CAR)",
         "speed": 30,
         "size": "Media",
@@ -55,10 +56,11 @@ RACES: Dict[str, Dict[str, Any]] = {
         "icon": "🧝",
         "bonuses": {"DES": 2},
         "racial_skills": ["Percezione"],
+        "racial_features": ["darkvision", "keen_senses", "fey_ancestry", "trance"],
         "subraces": {
-            "Alto Elfo": {"bonuses": {"INT": 1}},
-            "Elfo dei Boschi": {"bonuses": {"SAG": 1}, "speed": 35},
-            "Elfo Oscuro (Drow)": {"bonuses": {"CAR": 1}}
+            "Alto Elfo": {"bonuses": {"INT": 1}, "racial_features": ["high_elf_cantrip", "elf_weapon_training", "extra_language"]},
+            "Elfo dei Boschi": {"bonuses": {"SAG": 1}, "speed": 35, "racial_features": ["elf_weapon_training", "fleet_of_foot", "mask_of_the_wild"]},
+            "Elfo Oscuro (Drow)": {"bonuses": {"CAR": 1}, "racial_features": ["superior_darkvision", "sunlight_sensitivity", "drow_magic", "drow_weapon_training"]}
         },
         "bonuses_display": "+2 Destrezza",
         "speed": 30,
@@ -104,10 +106,11 @@ RACES: Dict[str, Dict[str, Any]] = {
     "Nano": {
         "icon": "🧔",
         "bonuses": {"COS": 2},
+        "racial_features": ["darkvision", "dwarven_resilience", "dwarven_combat_training", "stonecunning"],
         "subraces": {
-            "Nano delle Colline": {"bonuses": {"SAG": 1}, "hp_bonus": 1},
-            "Nano delle Montagne": {"bonuses": {"FOR": 2}},
-            "Nano Grigio (Duergar)": {"bonuses": {"FOR": 1}}
+            "Nano delle Colline": {"bonuses": {"SAG": 1}, "hp_bonus": 1, "racial_features": ["dwarven_toughness"]},
+            "Nano delle Montagne": {"bonuses": {"FOR": 2}, "racial_features": ["dwarven_armor_training"]},
+            "Nano Grigio (Duergar)": {"bonuses": {"FOR": 1}, "racial_features": ["superior_darkvision", "duergar_resilience", "duergar_magic"]}
         },
         "bonuses_display": "+2 Costituzione",
         "speed": 25,
@@ -152,10 +155,11 @@ RACES: Dict[str, Dict[str, Any]] = {
     "Halfling": {
         "icon": "🍀",
         "bonuses": {"DES": 2},
+        "racial_features": ["lucky_halfling", "brave", "halfling_nimbleness"],
         "subraces": {
-            "Halfling Piedelesto": {"bonuses": {"CAR": 1}},
-            "Halfling Tozzo": {"bonuses": {"COS": 1}},
-            "Halfling Spettrale": {"bonuses": {"SAG": 1}}
+            "Halfling Piedelesto": {"bonuses": {"CAR": 1}, "racial_features": ["naturally_stealthy"]},
+            "Halfling Tozzo": {"bonuses": {"COS": 1}, "racial_features": ["stout_resilience"]},
+            "Halfling Spettrale": {"bonuses": {"SAG": 1}, "racial_features": ["silent_speech"]}
         },
         "bonuses_display": "+2 Destrezza",
         "speed": 25,
@@ -195,6 +199,7 @@ RACES: Dict[str, Dict[str, Any]] = {
     "Draconide": {
         "icon": "🐲",
         "bonuses": {"FOR": 2, "CAR": 1},
+        "racial_features": ["draconic_ancestry", "breath_weapon", "draconic_damage_resistance"],
         "bonuses_display": "+2 Forza, +1 Carisma",
         "speed": 30,
         "size": "Media (imponenti e muscolosi, superano spesso 1,90 m e 110 kg)",
@@ -240,10 +245,11 @@ RACES: Dict[str, Dict[str, Any]] = {
     "Gnomo": {
         "icon": "⚙️",
         "bonuses": {"INT": 2},
+        "racial_features": ["darkvision", "gnome_cunning"],
         "subraces": {
-            "Gnomo delle Rocce": {"bonuses": {"COS": 1}},
-            "Gnomo delle Foreste": {"bonuses": {"DES": 1}},
-            "Gnomo del Profondo (Svirfneblin)": {"bonuses": {"DES": 1}}
+            "Gnomo delle Rocce": {"bonuses": {"COS": 1}, "racial_features": ["artificers_lore", "tinker"]},
+            "Gnomo delle Foreste": {"bonuses": {"DES": 1}, "racial_features": ["natural_illusionist", "speak_with_small_beasts"]},
+            "Gnomo del Profondo (Svirfneblin)": {"bonuses": {"DES": 1}, "racial_features": ["superior_darkvision", "stone_camouflage"]}
         },
         "bonuses_display": "+2 Intelligenza",
         "speed": 25,
@@ -280,6 +286,7 @@ RACES: Dict[str, Dict[str, Any]] = {
     "Mezzelfo": {
         "icon": "✨",
         "bonuses": {"CAR": 2, "DES": 1, "COS": 1},
+        "racial_features": ["darkvision", "fey_ancestry", "skill_versatility"],
         "bonus_choices": 2,
         "skill_choices": 2,
         "bonuses_display": "+2 Carisma, +1 a due altre caratteristiche a scelta",
@@ -320,6 +327,7 @@ RACES: Dict[str, Dict[str, Any]] = {
         "icon": "🪓",
         "bonuses": {"FOR": 2, "COS": 1},
         "racial_skills": ["Intimidire"],
+        "racial_features": ["darkvision", "menacing", "relentless_endurance", "savage_attacks"],
         "bonuses_display": "+2 Forza, +1 Costituzione",
         "speed": 30,
         "size": "Media (alti, possenti e minacciosi, tra 1,80 m e 2,10 m)",
@@ -361,6 +369,7 @@ RACES: Dict[str, Dict[str, Any]] = {
     "Tiefling": {
         "icon": "🔥",
         "bonuses": {"CAR": 2, "INT": 1},
+        "racial_features": ["darkvision", "hellish_resistance", "infernal_legacy"],
         "bonuses_display": "+2 Carisma, +1 Intelligenza",
         "speed": 30,
         "size": "Media (corporatura umana con corna ricurve, coda prensile e occhi d'ombra o zolfo)",

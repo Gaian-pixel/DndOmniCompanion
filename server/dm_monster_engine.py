@@ -870,7 +870,7 @@ def execute_monster_multiattack(
     from common.spell_effects_engine import get_spell_ac_bonus, compute_combat_spell_modifiers
     from common.dnd5e_tables import entity_get_class_level, entity_has_keyword
     from common.hex_utils import Hex, grid_distance_3d
-    from server.rules.combat import has_effect_or_condition
+    from server.rules.combat import has_effect_or_condition, has_shield_spell_active
     from server.rules.reaction_magic import check_special_senses_see_target, is_incapacitated
 
     def _calc_target_ac(tgt_obj: Any) -> int:
@@ -882,7 +882,7 @@ def execute_monster_multiattack(
             except (ValueError, TypeError):
                 pass
         eff_ac = int(base_ac) + get_spell_ac_bonus(tgt_obj)
-        if has_effect_or_condition(tgt_obj, "Scudo", "Shield"):
+        if has_shield_spell_active(tgt_obj):
             eff_ac += 5
         if has_effect_or_condition(tgt_obj, "Velocità", "Haste"):
             eff_ac += 2

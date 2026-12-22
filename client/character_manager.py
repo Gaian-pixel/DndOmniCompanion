@@ -151,11 +151,13 @@ class Character:
         self.damage_resistances = []
         self.damage_immunities = []
         self.damage_vulnerabilities = []
+        from common.character_schema import compute_barbarian_rage_max
+        _init_rage = compute_barbarian_rage_max(self)
         self.class_resources = {
             "second_wind": True,
             "action_surge": True,
-            "rage_current": 2,
-            "rage_max": 2
+            "rage_current": _init_rage,
+            "rage_max": _init_rage,
         }
         self.custom_resources = []
         self.size = "medium"
@@ -171,12 +173,14 @@ class Character:
         self.inventory = []
         self.features = ""
         self.spell_slots = {str(i): {"max": 0, "current": 0} for i in range(1, 10)}
+        self.flexible_casting_slots = {}
         self.pact_slots = {"max": 0, "current": 0, "level": 0}
         self.armor_proficiencies = []
         self.weapon_proficiencies = []
         self.tool_proficiencies = []
         self.spellbook = []
-        self.weapons = []
+        self._weapons_explicit = False
+        self._weapons = []
         self.has_inspiration = False
         self.journal_notes = ""
         self.notes = ""
@@ -197,6 +201,8 @@ class Character:
         self.saving_throw_proficiencies = []
         self.subrace = ""
         self.origin_place = ""
+        self.high_elf_cantrip = ""
+        self.draconic_ancestry = ""
         self.half_elf_bonuses = []
         self.has_darkvision = None
         self.senses = ""
@@ -207,6 +213,7 @@ class Character:
         self.lucky_points = 0
         self.relentless_endurance_used = False
         self.arcane_recovery_used = False
+        self.natural_recovery_used = False
         self.arcane_ward_hp = 0
         self.active_metamagic = None
         self.wild_shape = {
@@ -305,6 +312,7 @@ class Character:
             self.exhaustion_level = max(0, getattr(self, "exhaustion_level", 0) - 1)
         self.arcane_ward_hp = None
         init_or_get_arcane_ward_hp(self)
+        self.flexible_casting_slots = {}
         for lvl in self.spell_slots:
             if isinstance(self.spell_slots[lvl], dict) and "current" in self.spell_slots[lvl]:
                 self.spell_slots[lvl]["current"] = self.spell_slots[lvl]["max"]
@@ -313,11 +321,21 @@ class Character:
         if isinstance(getattr(self, "pact_slots", None), dict) and self.pact_slots.get("max", 0) > 0:
             self.pact_slots["current"] = self.pact_slots["max"]
         lvl = getattr(self, "level", 1) or 1
+        from common.character_schema import (
+            compute_barbarian_rage_max,
+            compute_barbarian_rage_max_for_level,
+            has_explicit_rage_feature,
+        )
         from common.dnd5e_tables import entity_get_class_level
-        barb_lvl = entity_get_class_level(self, "barbar", "barbarian") or lvl
-        max_rage = 2 if barb_lvl < 3 else (3 if barb_lvl < 6 else (4 if barb_lvl < 12 else (5 if barb_lvl < 17 else (6 if barb_lvl < 20 else 99))))
+        barb_lvl = entity_get_class_level(self, "barbar", "barbarian")
         if not hasattr(self, "class_resources") or not isinstance(self.class_resources, dict):
             self.class_resources = {}
+        if barb_lvl > 0:
+            max_rage = compute_barbarian_rage_max_for_level(barb_lvl)
+        elif has_explicit_rage_feature(self):
+            max_rage = compute_barbarian_rage_max(self)
+        else:
+            max_rage = 0
         self.class_resources["rage_current"] = max_rage
         self.class_resources["rage_max"] = max_rage
         restore_entity_rest_resources(self, "long")
@@ -325,6 +343,7 @@ class Character:
         # Ripristina Tenacia Implacabile (Mezzorco), Talento Fortunato, Portento (Divinatore) e Cariche Oggetti Magici
         self.relentless_endurance_used = False
         self.arcane_recovery_used = False
+        self.natural_recovery_used = False
         self.relentless_rage_uses = 0
         self.sorcery_points_current = self.sorcery_points_max
         from common.dnd5e_tables import calculate_spell_points_max
@@ -563,38 +582,106 @@ class Character:
         ws["beast_hp"] = 0
         return True, f"Ritorno alla forma originale da {beast_name}. PV attuali: {self.hp_current}/{self.hp_max}."
 
+    def get_temporary_spell_slots(self, slot_level: int = None):
+        """Restituisce gli slot incantesimo temporanei creati da Fonte di Magia (PHB p. 101)."""
+        raw_flex = getattr(self, "flexible_casting_slots", None)
+        slots = getattr(self, "spell_slots", None) or {}
+        cleaned = {}
+        if isinstance(raw_flex, dict):
+            for k, v in raw_flex.items():
+                lvl_s = str(k).strip()
+                try:
+                    cnt = int(v or 0)
+                except (ValueError, TypeError):
+                    cnt = 0
+                if cnt <= 0:
+                    continue
+                sl_o = slots.get(lvl_s)
+                if isinstance(sl_o, dict):
+                    cur = max(0, int(sl_o.get("current", 0) or 0))
+                elif isinstance(sl_o, list) and sl_o:
+                    cur = max(0, int(sl_o[0] or 0))
+                else:
+                    cur = 0
+                eff = min(cnt, cur)
+                if eff > 0:
+                    cleaned[lvl_s] = eff
+        if slot_level is not None:
+            return int(cleaned.get(str(slot_level), 0))
+        return cleaned
+
+    def _consume_temp_slot_if_any(self, slot_level: int) -> bool:
+        """Consuma uno slot temporaneo di Fonte di Magia (se presente) prima di quelli permanenti."""
+        lvl_s = str(slot_level)
+        flex = getattr(self, "flexible_casting_slots", None)
+        if not isinstance(flex, dict):
+            return False
+        cur_temp = int(flex.get(lvl_s, 0) or 0)
+        if cur_temp <= 0:
+            flex.pop(lvl_s, None)
+            return False
+        slots = getattr(self, "spell_slots", None) or {}
+        sl_o = slots.get(lvl_s)
+        rem_cur = 0
+        if isinstance(sl_o, dict):
+            rem_cur = max(0, int(sl_o.get("current", 0) or 0))
+        elif isinstance(sl_o, list) and sl_o:
+            rem_cur = max(0, int(sl_o[0] or 0))
+        new_temp = min(cur_temp - 1, rem_cur)
+        if new_temp > 0:
+            flex[lvl_s] = new_temp
+        else:
+            flex.pop(lvl_s, None)
+        return True
+
     def convert_slot_to_sorcery_points(self, slot_level: int) -> tuple:
-        """Fonte di Magia (Stregone PHB p. 101): Converte uno slot incantesimo (1-5) in Punti Stregoneria."""
+        """Fonte di Magia (Stregone PHB p. 101): Converte uno slot incantesimo (1-5) o Slot Patto di pari livello in Punti Stregoneria."""
         s_lvl = int(slot_level)
         if not (1 <= s_lvl <= 5):
             return False, "È possibile convertire solo slot incantesimo dal 1° al 5° cerchio."
         lvl_str = str(s_lvl)
         cur_slots = 0
         if isinstance(self.spell_slots.get(lvl_str), dict):
-            cur_slots = self.spell_slots[lvl_str].get("current", 0)
+            cur_slots = int(self.spell_slots[lvl_str].get("current", 0) or 0)
         elif isinstance(self.spell_slots.get(lvl_str), list) and len(self.spell_slots[lvl_str]) >= 2:
-            cur_slots = self.spell_slots[lvl_str][0]
+            cur_slots = int(self.spell_slots[lvl_str][0] or 0)
+
+        pact = getattr(self, "pact_slots", None)
+        use_pact_slot = False
         if cur_slots <= 0:
-            return False, f"Nessuno slot incantesimo di {s_lvl}° cerchio disponibile."
+            if (
+                isinstance(pact, dict)
+                and int(pact.get("current", 0) or 0) > 0
+                and int(pact.get("level", 0) or 0) == s_lvl
+            ):
+                use_pact_slot = True
+            else:
+                return False, f"Nessuno slot incantesimo di {s_lvl}° cerchio disponibile."
         
         sp_cur = getattr(self, "sorcery_points_current", 0) or 0
         sp_max = getattr(self, "sorcery_points_max", 0) or getattr(self, "level", 1) or 1
         if sp_cur >= sp_max:
             return False, f"Punti Stregoneria già al massimo ({sp_max}/{sp_max})."
 
-        if isinstance(self.spell_slots.get(lvl_str), dict):
-            self.spell_slots[lvl_str]["current"] -= 1
-        elif isinstance(self.spell_slots.get(lvl_str), list):
-            self.spell_slots[lvl_str][0] -= 1
+        if use_pact_slot:
+            pact["current"] = max(0, int(pact.get("current", 0) or 0) - 1)
+            src_label = f"Slot Patto di {s_lvl}° cerchio"
+        else:
+            if isinstance(self.spell_slots.get(lvl_str), dict):
+                self.spell_slots[lvl_str]["current"] -= 1
+            elif isinstance(self.spell_slots.get(lvl_str), list):
+                self.spell_slots[lvl_str][0] -= 1
+            self._consume_temp_slot_if_any(s_lvl)
+            src_label = f"Slot di {s_lvl}° cerchio"
 
         new_sp = min(sp_max, sp_cur + s_lvl)
         gained = new_sp - sp_cur
         self.sorcery_points_current = new_sp
         self.sorcery_points_max = sp_max
-        return True, f"Slot di {s_lvl}° cerchio convertito in {gained} Punti Stregoneria (Totale: {new_sp}/{sp_max})."
+        return True, f"{src_label} convertito in {gained} Punti Stregoneria (Totale: {new_sp}/{sp_max})."
 
     def convert_sorcery_points_to_slot(self, slot_level: int) -> tuple:
-        """Fonte di Magia (Stregone PHB p. 101): Crea uno slot incantesimo (1-5) spendendo Punti Stregoneria."""
+        """Fonte di Magia (Stregone PHB p. 101): Crea uno slot incantesimo temporaneo (1-5) spendendo Punti Stregoneria."""
         s_lvl = int(slot_level)
         cost_map = {1: 2, 2: 3, 3: 5, 4: 6, 5: 7}
         if s_lvl not in cost_map:
@@ -609,18 +696,18 @@ class Character:
             self.spell_slots = {str(i): {"max": 0, "current": 0} for i in range(1, 10)}
         slot_obj = self.spell_slots.get(lvl_str)
         if isinstance(slot_obj, dict):
-            slot_obj["current"] = slot_obj.get("current", 0) + 1
-            if slot_obj["current"] > slot_obj.get("max", 0):
-                slot_obj["max"] = slot_obj["current"]
+            slot_obj["current"] = max(0, int(slot_obj.get("current", 0) or 0)) + 1
         elif isinstance(slot_obj, list) and len(slot_obj) >= 2:
-            slot_obj[0] += 1
-            if slot_obj[0] > slot_obj[1]:
-                slot_obj[1] = slot_obj[0]
+            slot_obj[0] = max(0, int(slot_obj[0] or 0)) + 1
         else:
-            self.spell_slots[lvl_str] = {"max": 1, "current": 1}
+            self.spell_slots[lvl_str] = {"max": 0, "current": 1}
+
+        if not hasattr(self, "flexible_casting_slots") or not isinstance(self.flexible_casting_slots, dict):
+            self.flexible_casting_slots = {}
+        self.flexible_casting_slots[lvl_str] = max(0, int(self.flexible_casting_slots.get(lvl_str, 0) or 0)) + 1
 
         self.sorcery_points_current = sp_cur - cost
-        return True, f"Creato 1 slot incantesimo di {s_lvl}° cerchio (Spesi {cost} Punti Stregoneria, residui: {self.sorcery_points_current})."
+        return True, f"Creato 1 slot incantesimo temporaneo di {s_lvl}° cerchio (Spesi {cost} Punti Stregoneria, residui: {self.sorcery_points_current}; svanisce al Riposo Lungo)."
 
     def use_metamagic(self, metamagic_name: str, cost: int) -> tuple:
         """Spende Punti Stregoneria per applicare un'opzione di Metamagia (PHB p. 101)."""
@@ -637,48 +724,87 @@ class Character:
         from common.feats_and_classes import attune_item_short_rest
         return attune_item_short_rest(self, int(slot_index))
 
-    def arcane_recovery(self, slots_to_regain: dict) -> tuple:
-        """Recupero Arcano (Mago PHB p. 115): Recupera slot incantesimo fino a ceil(Livello Mago / 2) al Riposo Breve 1/giorno."""
-        if getattr(self, "arcane_recovery_used", False):
-            return False, "Recupero Arcano è già stato utilizzato oggi (si ricarica al Riposo Lungo)."
-        
-        w_lvl = getattr(self, "level", 1) or 1
-        for ck, cv in getattr(self, "classes", {}).items():
-            if any(k in str(ck).lower() for k in ("mago", "wizard", "druido", "druid")):
-                w_lvl = int(cv)
+    def _recover_short_rest_spell_slots(self, slots_to_regain: dict, class_level: int, feature_label: str) -> tuple:
+        """Helper condiviso per recuperare slot standard (1°-5°) senza toccare Pact Magic né slot flessibili."""
+        if not isinstance(slots_to_regain, dict):
+            return False, f"{feature_label}: selezione slot non valida."
         import math
-        max_total_levels = math.ceil(w_lvl / 2)
-        
+        max_total_levels = math.ceil(max(1, int(class_level)) / 2)
+
+        parsed_requests = {}
         total_requested = 0
+        spell_slots = getattr(self, "spell_slots", {}) or {}
         for lvl_k, count in slots_to_regain.items():
             try:
                 l_int = int(lvl_k)
                 cnt = int(count)
             except (ValueError, TypeError):
                 continue
-            if l_int >= 6:
-                return False, "Recupero Arcano non può ripristinare slot di 6° cerchio o superiore."
-            if cnt > 0:
-                total_requested += l_int * cnt
+            if cnt <= 0:
+                continue
+            if l_int < 1 or l_int >= 6:
+                return False, f"{feature_label} può ripristinare solo slot dal 1° al 5° livello."
+            slot = spell_slots.get(str(l_int))
+            if isinstance(slot, dict):
+                s_max = int(slot.get("max", 0) or 0)
+                s_cur = int(slot.get("current", 0) or 0)
+            elif isinstance(slot, list) and len(slot) >= 2:
+                s_cur = int(slot[0] or 0)
+                s_max = int(slot[1] or 0)
+            else:
+                s_max, s_cur = 0, 0
+            missing = max(0, s_max - s_cur)
+            if s_max <= 0:
+                return False, f"{feature_label}: nessuno slot standard di {l_int}° livello disponibile per il recupero."
+            if cnt > missing:
+                return False, f"{feature_label}: richiesti {cnt} slot di {l_int}° livello, ma ne mancano solo {missing}."
+            parsed_requests[str(l_int)] = parsed_requests.get(str(l_int), 0) + cnt
+            total_requested += l_int * cnt
 
         if total_requested <= 0:
             return False, "Nessuno slot selezionato per il recupero."
         if total_requested > max_total_levels:
             return False, f"Livelli slot richiesti ({total_requested}) superano il massimo consentito ({max_total_levels})."
 
-        for lvl_k, count in slots_to_regain.items():
-            l_int = int(lvl_k)
-            cnt = int(count)
-            if cnt > 0:
-                lvl_str = str(l_int)
-                slot = self.spell_slots.get(lvl_str)
-                if isinstance(slot, dict):
-                    slot["current"] = min(slot.get("max", 0), slot.get("current", 0) + cnt)
-                elif isinstance(slot, list) and len(slot) >= 2:
-                    slot[0] = min(slot[1], slot[0] + cnt)
+        for lvl_str, cnt in parsed_requests.items():
+            slot = spell_slots.get(lvl_str)
+            if isinstance(slot, dict):
+                slot["current"] = int(slot.get("current", 0) or 0) + cnt
+            elif isinstance(slot, list) and len(slot) >= 2:
+                slot[0] = int(slot[0] or 0) + cnt
 
-        self.arcane_recovery_used = True
-        return True, f"Recupero Arcano completato: recuperati {total_requested} livelli di slot."
+        return True, f"{feature_label} completato: recuperati {total_requested} livelli di slot."
+
+    def arcane_recovery(self, slots_to_regain: dict) -> tuple:
+        """Recupero Arcano (Mago PHB p. 115): Recupera slot incantesimo fino a ceil(Livello Mago / 2) al Riposo Breve 1/giorno."""
+        from common.character_schema import get_arcane_recovery_wizard_level
+        w_lvl = get_arcane_recovery_wizard_level(self)
+        if w_lvl < 1:
+            return False, "Recupero Arcano richiede il privilegio di classe del Mago (Lv 1+)."
+        if getattr(self, "arcane_recovery_used", False):
+            return False, "Recupero Arcano è già stato utilizzato oggi (si ricarica al Riposo Lungo)."
+
+        ok, msg = self._recover_short_rest_spell_slots(slots_to_regain, w_lvl, "Recupero Arcano")
+        if ok:
+            self.arcane_recovery_used = True
+        return ok, msg
+
+    def natural_recovery(self, slots_to_regain: dict) -> tuple:
+        """Recupero Naturale (Druido Circolo della Terra Lv 2+, PHB p. 68): Recupera slot fino a ceil(Livello Druido / 2) al Riposo Breve 1/giorno."""
+        from common.character_schema import get_natural_recovery_druid_level
+        dr_lvl = get_natural_recovery_druid_level(self)
+        if dr_lvl < 2:
+            return False, "Recupero Naturale richiede un Druido del Circolo della Terra (Lv 2+)."
+        if getattr(self, "natural_recovery_used", False):
+            return False, "Recupero Naturale è già stato utilizzato oggi (si ricarica al Riposo Lungo)."
+
+        ok, msg = self._recover_short_rest_spell_slots(slots_to_regain, dr_lvl, "Recupero Naturale")
+        if ok:
+            self.natural_recovery_used = True
+            for res in getattr(self, "custom_resources", []) or []:
+                if isinstance(res, dict) and str(res.get("name", "")).strip().lower() in ("recupero naturale", "natural recovery"):
+                    res["current"] = 0
+        return ok, msg
 
     def spend_superiority_die(self) -> tuple:
         """Spende e tira 1 Dado di Superiorità (Maestro della Battaglia PHB p. 73)."""
@@ -781,6 +907,9 @@ class Character:
             self.char_class = matched_key
 
         old_slots = self.spell_slots if isinstance(getattr(self, "spell_slots", None), dict) else {}
+        flex_slots = getattr(self, "flexible_casting_slots", None)
+        if not isinstance(flex_slots, dict):
+            flex_slots = {}
         mc_slots = calculate_multiclass_spell_slots(self.classes, getattr(self, "subclass", ""))
         if any(v["max"] > 0 for v in mc_slots.values()):
             merged_slots = {}
@@ -795,8 +924,9 @@ class Character:
                     old_max = int(old_entry[1] or 0)
                 else:
                     old_max, old_cur = 0, 0
+                temp_c = max(0, int(flex_slots.get(str(k), 0) or 0))
                 delta = max(0, new_max - old_max)
-                new_cur = new_max if new_max == 0 else min(new_max, max(0, old_cur) + delta)
+                new_cur = 0 if (new_max == 0 and temp_c == 0) else min(new_max + temp_c, max(0, old_cur) + delta)
                 merged_slots[str(k)] = {"max": new_max, "current": new_cur}
             self.spell_slots = merged_slots
         old_pact = self.pact_slots if isinstance(getattr(self, "pact_slots", None), dict) else {}
@@ -843,6 +973,29 @@ class Character:
                     if expected_as_max > r_old_max:
                         res["max"] = expected_as_max
                         res["current"] = min(expected_as_max, r_old_cur + (expected_as_max - r_old_max))
+
+        b_lvl = entity_get_class_level(self, "barbar", "barbarian")
+        if b_lvl >= 1:
+            from common.character_schema import compute_barbarian_rage_max_for_level
+            cr = getattr(self, "class_resources", None)
+            if not isinstance(cr, dict):
+                cr = {}
+                self.class_resources = cr
+            expected_r_max = compute_barbarian_rage_max_for_level(b_lvl)
+            old_r_max = int(cr.get("rage_max", 0) or 0)
+            old_r_cur = int(cr.get("rage_current", 0) or 0)
+            cr["rage_max"] = expected_r_max
+            if old_r_max > 0:
+                cr["rage_current"] = min(expected_r_max, max(0, old_r_cur) + max(0, expected_r_max - old_r_max))
+            else:
+                cr["rage_current"] = expected_r_max
+            for res in getattr(self, "custom_resources", []) or []:
+                if isinstance(res, dict) and str(res.get("name", "")).strip().lower() in ("ira", "rage", "ira (rage)", "ira barbarica", "barbarian rage"):
+                    r_old_max = int(res.get("max", 0) or 0)
+                    r_old_cur = int(res.get("current", r_old_max) or 0)
+                    if expected_r_max > r_old_max:
+                        res["max"] = expected_r_max
+                        res["current"] = min(expected_r_max, r_old_cur + (expected_r_max - r_old_max))
 
         return True, f"Livello acquisito in {matched_key} (Totale: Liv. {self.level})."
 
@@ -899,6 +1052,111 @@ class Character:
             for min_l, s_l in ((11, 6), (13, 7), (15, 8), (17, 9)):
                 if war_lvl >= min_l:
                     self.custom_resources.append({"name": f"Arcanum Mistico ({s_l}° liv)", "current": 1, "max": 1, "reset_on": "long"})
+        race_low = str(getattr(self, "race", "") or "").strip().lower()
+        if "draconid" in race_low or "dragonborn" in race_low:
+            if not any(isinstance(r, dict) and str(r.get("name", "")).strip().lower() in ("arma a soffio", "breath weapon") for r in self.custom_resources):
+                self.custom_resources.append({
+                    "name": "Arma a Soffio",
+                    "current": 1,
+                    "max": 1,
+                    "reset_on": "short",
+                    "origin": "racial",
+                    "racial_feature": "breath_weapon",
+                })
+
+    def set_high_elf_cantrip(self, cantrip_name: str) -> tuple:
+        """
+        Imposta o sostituisce il trucchetto razziale da Mago dell'Alto Elfo (PHB p. 23).
+        Sostituisce SOLO la voce con origin='racial' e racial_feature='high_elf_cantrip',
+        preservando incantesimi di classe e scelte manuali.
+        """
+        from common.starter_equipment import (
+            _build_high_elf_cantrip_grant,
+            resolve_character_racial_features,
+            validate_high_elf_cantrip_choice,
+        )
+        if "high_elf_cantrip" not in resolve_character_racial_features(self):
+            return False, "Il personaggio non possiede il privilegio Trucchetto Elfico (Alto Elfo)."
+        ok, res = validate_high_elf_cantrip_choice(cantrip_name)
+        if not ok:
+            return False, res
+        canon_it = res
+        grant = _build_high_elf_cantrip_grant(canon_it)
+        if not isinstance(getattr(self, "spellbook", None), list):
+            self.spellbook = []
+        replaced = False
+        new_book = []
+        for sp in self.spellbook:
+            if (
+                isinstance(sp, dict)
+                and str(sp.get("origin", "")).strip().lower() == "racial"
+                and str(sp.get("racial_feature", "")).strip().lower() == "high_elf_cantrip"
+            ):
+                if not replaced:
+                    new_book.append(grant)
+                    replaced = True
+                continue
+            new_book.append(sp)
+        if not replaced:
+            new_book.append(grant)
+        self.spellbook = new_book
+        self.high_elf_cantrip = canon_it
+        return True, f"Trucchetto razziale dell'Alto Elfo impostato su '{canon_it}' (Intelligenza)."
+
+    def get_breath_weapon_stats(self) -> dict:
+        """Restituisce i parametri ufficiali D&D 5e 2014 dell'Arma a Soffio del Draconide (PHB p. 34)."""
+        from common.character_schema import compute_dragonborn_breath_weapon_stats
+        return compute_dragonborn_breath_weapon_stats(self)
+
+    def use_breath_weapon(self) -> dict:
+        """
+        Consuma 1 uso dell'Arma a Soffio (riposo breve o lungo) e tira i danni 2d6..5d6
+        senza toccare slot incantesimo, Pact Magic, Flexible Casting o Punti Stregoneria.
+        """
+        from common.starter_equipment import resolve_character_racial_features
+        if "breath_weapon" not in resolve_character_racial_features(self):
+            return {"ok": False, "reason": "Il personaggio non possiede il privilegio Arma a Soffio (Draconide)."}
+        if not isinstance(getattr(self, "custom_resources", None), list):
+            self.custom_resources = []
+        res_entry = next(
+            (
+                r for r in self.custom_resources
+                if isinstance(r, dict)
+                and (
+                    str(r.get("racial_feature", "") or "").strip().lower() == "breath_weapon"
+                    or str(r.get("name", "") or "").strip().lower() in ("arma a soffio", "breath weapon")
+                )
+            ),
+            None,
+        )
+        if res_entry is None:
+            res_entry = {
+                "name": "Arma a Soffio",
+                "current": 1,
+                "max": 1,
+                "reset_on": "short",
+                "origin": "racial",
+                "racial_feature": "breath_weapon",
+            }
+            self.custom_resources.append(res_entry)
+        cur_uses = int(res_entry.get("current", 0) or 0)
+        if cur_uses <= 0:
+            return {"ok": False, "reason": "Arma a Soffio già utilizzata (si ricarica con un Riposo Breve o Lungo)."}
+        res_entry["current"] = cur_uses - 1
+
+        stats = self.get_breath_weapon_stats()
+        dice_n = int(stats["damage_dice"].split("d")[0])
+        import random
+        rolls = [random.randint(1, 6) for _ in range(dice_n)]
+        total = sum(rolls)
+        return {
+            "ok": True,
+            "rolls": rolls,
+            "total": total,
+            **stats,
+            "uses_remaining": res_entry["current"],
+            "uses_max": int(res_entry.get("max", 1) or 1),
+        }
 
     def get_item_modifiers(self):
         """Calcola tutti i modificatori passivi derivanti dagli oggetti (equipaggiati e sintonizzati) secondo D&D 5e RAW."""
@@ -1357,26 +1615,44 @@ class Character:
             "hit_dice_pools": pools,
         }
 
+    @property
+    def weapons(self):
+        return self._weapons
+
+    @weapons.setter
+    def weapons(self, value):
+        self._weapons_explicit = True
+        self._weapons = value if isinstance(value, list) else []
+
     def sync_weapons_from_inventory(self):
         """
-        Sincronizza automaticamente gli oggetti di tipo Arma presenti in inventory_grid
-        con la lista self.weapons per il pannello Combattimento, estraendo dadi danno,
-        tipo danno, caratteristica (FOR/DES) e bonus magico (+1/+2/+3).
+        Riconcilia gli oggetti di tipo Arma presenti in inventory_grid (qty > 0) con self.weapons
+        usando `source_item_id` stabile (fallback 1-a-1 per nome per righe legacy senza ID).
+        - Non crea duplicati su sincronizzazioni ripetute.
+        - Rimuove le righe `synced_from_inventory=True` il cui oggetto sorgente è stato eliminato o ha qty <= 0.
+        - Preserva armi manuali (`synced_from_inventory=False`), `proficient_override`, `grip`, nomi/proprietà custom.
+        - Mantiene invariata la verifica reale di competenza D&D 5e (TASK-044).
         """
         import re
+        from common.character_schema import ensure_inventory_item_id
         from common.item_modifiers import extract_magic_bonus
+        from common.feats_and_classes import is_proficient_with_weapon
 
-        if not hasattr(self, "weapons") or not isinstance(self.weapons, list):
-            self.weapons = []
+        if not hasattr(self, "_weapons") or not isinstance(self._weapons, list):
+            self._weapons = []
+        current_weapons = self._weapons
 
-        existing_by_name = {
-            str(w.get("name", "")).strip().lower(): w
-            for w in self.weapons
-            if isinstance(w, dict) and w.get("name")
-        }
-
+        active_weapon_items = []
+        seen_ids = set()
         for it in (getattr(self, "inventory_grid", []) or []):
             if not it or not isinstance(it, dict):
+                continue
+            raw_qty = it.get("qty", 1)
+            try:
+                qty = int(1 if raw_qty is None else raw_qty)
+            except (ValueError, TypeError):
+                qty = 1
+            if qty <= 0:
                 continue
             itype = str(it.get("type", "")).strip().lower()
             iname = str(it.get("name", "")).strip()
@@ -1384,31 +1660,85 @@ class Character:
                 continue
             if itype not in ("arma", "weapon", "arma da mischia", "arma a distanza", "arma semplice", "arma da guerra"):
                 continue
+            item_id = ensure_inventory_item_id(it, seen_ids)
+            active_weapon_items.append((item_id, it, iname, itype))
+
+        active_ids = {iid for iid, _, _, _ in active_weapon_items}
+
+        # Indicizza le righe esistenti per source_item_id e le righe legacy senza source_item_id per nome
+        existing_by_source_id = {}
+        legacy_by_name = {}
+        for w in current_weapons:
+            if not isinstance(w, dict):
+                continue
+            sid = str(w.get("source_item_id", "") or "").strip()
+            if sid:
+                if sid not in existing_by_source_id:
+                    existing_by_source_id[sid] = w
+            elif w.get("name"):
+                nm = str(w.get("name", "")).strip().lower()
+                legacy_by_name.setdefault(nm, []).append(w)
+
+        matched_weapons = set()
+        new_synced_rows = []
+        # Associa gli oggetti inventario attivi alle righe esistenti o creane di nuove
+        for item_id, it, iname, itype in active_weapon_items:
             norm_nm = iname.lower()
             desc = str(it.get("desc", "") or "")
             desc_l = desc.lower()
+            w_props = [p for p in (itype, str(it.get("properties", "") or ""), str(it.get("category", "") or ""), desc) if p]
+            calc_prof = is_proficient_with_weapon(self, iname, w_props)
 
             m_bonus = int(it.get("bonus", 0) or 0)
             if m_bonus == 0:
                 m_bonus = extract_magic_bonus(iname) or extract_magic_bonus(desc)
 
-            if norm_nm in existing_by_name:
-                if m_bonus > 0 and int(existing_by_name[norm_nm].get("bonus", 0) or 0) == 0:
-                    existing_by_name[norm_nm]["bonus"] = m_bonus
+            matched_w = existing_by_source_id.get(item_id)
+            if matched_w is not None and id(matched_w) in matched_weapons:
+                matched_w = None
+
+            if matched_w is None and norm_nm in legacy_by_name:
+                while legacy_by_name[norm_nm]:
+                    cand = legacy_by_name[norm_nm].pop(0)
+                    if id(cand) not in matched_weapons:
+                        matched_w = cand
+                        matched_w["source_item_id"] = item_id
+                        existing_by_source_id[item_id] = matched_w
+                        break
+
+            if matched_w is not None:
+                matched_weapons.add(id(matched_w))
+                if m_bonus > 0 and int(matched_w.get("bonus", 0) or 0) == 0:
+                    matched_w["bonus"] = m_bonus
+                if "proficient_override" in matched_w:
+                    matched_w["proficient"] = bool(matched_w["proficient_override"])
+                else:
+                    eff_props = [
+                        p for p in (
+                            *w_props,
+                            str(matched_w.get("type", "") or ""),
+                            str(matched_w.get("properties", "") or ""),
+                        ) if p
+                    ]
+                    matched_w["proficient"] = is_proficient_with_weapon(self, iname, eff_props)
+                matched_w.setdefault("synced_from_inventory", True)
                 continue
 
-            # Estrai dado danno dalla descrizione (es. '1d8', '2d6', '1d12')
+            # Estrai dado danno dalla descrizione o dal campo damage (es. '1d8', '2d6', '1d12')
             d_match = re.search(r'\b(\d+d\d+)\b', desc_l)
+            if not d_match and it.get("damage"):
+                d_match = re.search(r'\b(\d+d\d+)\b', str(it.get("damage")).lower())
             dmg_dice = d_match.group(1) if d_match else str(it.get("damage_dice", "1d8"))
 
             # Estrai tipo di danno
             dmg_type = str(it.get("damage_type", ""))
             if not dmg_type:
-                if "taglient" in desc_l or "slashing" in desc_l:
+                dmg_src = f"{desc_l} {str(it.get('damage', '')).lower()}"
+                if "taglient" in dmg_src or "slashing" in dmg_src:
                     dmg_type = "Tagliente"
-                elif "perforant" in desc_l or "piercing" in desc_l:
+                elif "perforant" in dmg_src or "piercing" in dmg_src:
                     dmg_type = "Perforante"
-                elif "contundent" in desc_l or "bludgeoning" in desc_l:
+                elif "contundent" in dmg_src or "bludgeoning" in dmg_src or "schiacciant" in dmg_src:
                     dmg_type = "Contundente"
                 else:
                     dmg_type = "Tagliente"
@@ -1425,10 +1755,43 @@ class Character:
                 "damage_dice": dmg_dice,
                 "damage_type": dmg_type,
                 "bonus": m_bonus,
-                "proficient": True
+                "proficient": calc_prof,
+                "synced_from_inventory": True,
+                "source_item_id": item_id,
             }
-            self.weapons.append(new_w)
-            existing_by_name[norm_nm] = new_w
+            new_synced_rows.append(new_w)
+            existing_by_source_id[item_id] = new_w
+            matched_weapons.add(id(new_w))
+
+        # Costruisci lista riconciliata: preserva righe manuali e righe sincronizzate ancora attive
+        reconciled = []
+        seen_reconciled_ids = set()
+        for w in current_weapons:
+            if not isinstance(w, dict):
+                continue
+            sid = str(w.get("source_item_id", "") or "").strip()
+            if w.get("synced_from_inventory"):
+                if sid:
+                    if sid not in active_ids or sid in seen_reconciled_ids:
+                        continue
+                    seen_reconciled_ids.add(sid)
+                elif id(w) not in matched_weapons:
+                    # Riga synced_from_inventory senza oggetto corrispondente nell'inventario attivo -> rimuovi
+                    continue
+            reconciled.append(w)
+
+        reconciled.extend(new_synced_rows)
+
+        # Aggiorna la competenza anche per armi sincronizzate residue senza override
+        for w in reconciled:
+            if not isinstance(w, dict) or not w.get("synced_from_inventory") or "proficient_override" in w:
+                continue
+            if str(w.get("source_item_id", "") or "").strip() in active_ids:
+                continue
+            wp = [str(w.get("type", "") or ""), str(w.get("properties", "") or "")]
+            w["proficient"] = is_proficient_with_weapon(self, w.get("name", ""), wp)
+
+        self._weapons = reconciled
 
 
     def to_dict(self):
@@ -1438,12 +1801,20 @@ class Character:
         extra = self.__dict__.get("_extra_fields")
         if isinstance(extra, dict):
             for ek, ev in extra.items():
-                if isinstance(ek, str) and ek != "_extra_fields":
+                if isinstance(ek, str) and not ek.startswith("_"):
                     raw[ek] = copy.deepcopy(ev)
         for k, v in self.__dict__.items():
-            if k == "_extra_fields":
+            if k.startswith("_"):
                 continue
             raw[k] = copy.deepcopy(v)
+        has_grid_items = any(isinstance(it, dict) for it in (getattr(self, "inventory_grid", []) or []))
+        if (
+            self.__dict__.get("_weapons_explicit", False)
+            or len(self._weapons) > 0
+            or getattr(self, "starting_kit_applied", False)
+            or has_grid_items
+        ):
+            raw["weapons"] = copy.deepcopy(self._weapons)
         raw["proficiency_bonus"] = self.get_proficiency_bonus()
         return normalize_character_dict(raw)
     
@@ -1451,6 +1822,7 @@ class Character:
     def from_dict(data):
         import copy
         from common.character_schema import normalize_character_dict
+        has_explicit_weapons = isinstance(data, dict) and "weapons" in data and isinstance(data.get("weapons"), list)
         norm_data = normalize_character_dict(data) if isinstance(data, dict) else {}
         c = Character()
         c._extra_fields = {}
@@ -1478,16 +1850,13 @@ class Character:
                 if not hasattr(c, ek) and ek not in norm_data and ek not in c._extra_fields:
                     c._extra_fields[ek] = copy.deepcopy(ev)
         c.proficiency_bonus = c.get_proficiency_bonus()
-        # Assicuriamoci che l'inventario a griglia esista anche se carichiamo un vecchio PG
+        # inventory_grid è la fonte autorevole (legacy inventory già migrato da normalize_character_dict)
         if not hasattr(c, "inventory_grid") or not isinstance(c.inventory_grid, list):
             c.inventory_grid = [None] * 25
-            # Retrocompatibilità
-            old_inv = getattr(c, "inventory", "")
-            if old_inv:
-                c.inventory_grid[0] = {"name": "Vecchio Inv.", "type": "Misto", "desc": old_inv, "qty": 1}
         else:
             while len(c.inventory_grid) < 25:
                 c.inventory_grid.append(None)
+        c.inventory = []
         
         if not hasattr(c, "spell_slots"):
             c.spell_slots = {str(i): {"max": 0, "current": 0} for i in range(1, 10)}
@@ -1541,11 +1910,13 @@ class Character:
         if not hasattr(c, "damage_vulnerabilities"):
             c.damage_vulnerabilities = []
         if not hasattr(c, "class_resources") or not isinstance(c.class_resources, dict):
+            from common.character_schema import compute_barbarian_rage_max
+            _r_init = compute_barbarian_rage_max(c)
             c.class_resources = {
                 "second_wind": True,
                 "action_surge": True,
-                "rage_current": 2,
-                "rage_max": 2
+                "rage_current": _r_init,
+                "rage_max": _r_init,
             }
         if not hasattr(c, "custom_resources") or not isinstance(c.custom_resources, list):
             c.custom_resources = []
@@ -1575,6 +1946,7 @@ class Character:
             not getattr(c, "starting_kit_applied", False)
             and not explicit_kit_flag
             and not has_explicit_inventory
+            and not has_explicit_weapons
             and getattr(c, "char_class", None)
             and getattr(c, "level", 1) == 1
         ):
@@ -1585,24 +1957,27 @@ class Character:
 
         c.sync_weapons_from_inventory()
 
-        # Se la lista armi è ancora vuota, crea armi base compatibili
-        if len(c.weapons) == 0:
+        # Se la lista armi è vuota E non era stata esplicitamente fornita né lo starter kit era già stato applicato,
+        # crea armi base compatibili (retrocompatibilità PG legacy senza campo weapons).
+        if len(c.weapons) == 0 and not has_explicit_weapons and not getattr(c, "starting_kit_applied", False):
+            from common.feats_and_classes import is_proficient_with_weapon
             c_cls = getattr(c, "char_class", "").lower()
             if any(k in c_cls for k in ["mago", "wizard", "stregone", "sorcerer", "warlock"]):
-                c.weapons = [
-                    {"name": "Bastone Ferrato", "type": "Mischia", "ability": "FOR", "damage_dice": "1d6", "damage_type": "Contundente", "bonus": 0, "proficient": True},
-                    {"name": "Pugnale", "type": "Mischia/Lancio", "ability": "DES", "damage_dice": "1d4", "damage_type": "Perforante", "bonus": 0, "proficient": True}
+                c._weapons = [
+                    {"name": "Bastone Ferrato", "type": "Mischia", "ability": "FOR", "damage_dice": "1d6", "damage_type": "Contundente", "bonus": 0, "proficient": is_proficient_with_weapon(c, "Bastone Ferrato"), "synced_from_inventory": False},
+                    {"name": "Pugnale", "type": "Mischia/Lancio", "ability": "DES", "damage_dice": "1d4", "damage_type": "Perforante", "bonus": 0, "proficient": is_proficient_with_weapon(c, "Pugnale"), "synced_from_inventory": False}
                 ]
             elif any(k in c_cls for k in ["ladro", "rogue", "ranger", "bardo", "bard"]):
-                c.weapons = [
-                    {"name": "Stocco", "type": "Mischia (Accurata)", "ability": "DES", "damage_dice": "1d8", "damage_type": "Perforante", "bonus": 0, "proficient": True},
-                    {"name": "Arco Corto", "type": "Distanza (80/320 ft)", "ability": "DES", "damage_dice": "1d6", "damage_type": "Perforante", "bonus": 0, "proficient": True}
+                c._weapons = [
+                    {"name": "Stocco", "type": "Mischia (Accurata)", "ability": "DES", "damage_dice": "1d8", "damage_type": "Perforante", "bonus": 0, "proficient": is_proficient_with_weapon(c, "Stocco"), "synced_from_inventory": False},
+                    {"name": "Arco Corto", "type": "Distanza (80/320 ft)", "ability": "DES", "damage_dice": "1d6", "damage_type": "Perforante", "bonus": 0, "proficient": is_proficient_with_weapon(c, "Arco Corto"), "synced_from_inventory": False}
                 ]
             else:
-                c.weapons = [
-                    {"name": "Spada Lunga", "type": "Mischia (Versatile 1d10)", "ability": "FOR", "damage_dice": "1d8", "damage_type": "Tagliente", "bonus": 0, "proficient": True},
-                    {"name": "Balestra Leggera", "type": "Distanza (80/320 ft)", "ability": "DES", "damage_dice": "1d8", "damage_type": "Perforante", "bonus": 0, "proficient": True}
+                c._weapons = [
+                    {"name": "Spada Lunga", "type": "Mischia (Versatile 1d10)", "ability": "FOR", "damage_dice": "1d8", "damage_type": "Tagliente", "bonus": 0, "proficient": is_proficient_with_weapon(c, "Spada Lunga"), "synced_from_inventory": False},
+                    {"name": "Balestra Leggera", "type": "Distanza (80/320 ft)", "ability": "DES", "damage_dice": "1d8", "damage_type": "Perforante", "bonus": 0, "proficient": is_proficient_with_weapon(c, "Balestra Leggera"), "synced_from_inventory": False}
                 ]
+        c._weapons_explicit = bool(has_explicit_weapons or getattr(c, "starting_kit_applied", False) or len(c._weapons) > 0)
 
         return c
 

@@ -210,7 +210,7 @@ CLASS_STARTING_SPELLS = {
         ]
     },
     "Warlock": {
-        "slots_lvl1": 1,
+        "pact_slots": {"max": 1, "level": 1},
         "spells": [
             {"name": "Deflagrazione Occulta", "level": 0, "time": "1 Azione", "range": "36m", "desc": "Un raggio di energia crepitante infligge 1d10 danni da forza a distanza."},
             {"name": "Tocco Gelido", "level": 0, "time": "1 Azione", "range": "36m", "desc": "1d8 danni necrotici e impedisce al bersaglio di recuperare PF fino al prossimo turno."},
@@ -272,21 +272,502 @@ for _en, _it in _CLASS_NAME_ALIASES.items():
     if _it in CLASS_STARTING_SPELLS and _en not in CLASS_STARTING_SPELLS:
         CLASS_STARTING_SPELLS[_en] = CLASS_STARTING_SPELLS[_it]
 
-# Incantesimi e tratti razziali aggiuntivi
-RACE_STARTING_SPELLS = {
-    "Tiefling": [
-        {"name": "Taumaturgia (Razza)", "level": 0, "time": "1 Azione", "range": "9m", "desc": "Tratto Eredità Infernale: manifesta prodigi soprannaturali e amplifica la voce."}
-    ],
-    "Elfo": [
-        {"name": "Luce (Razza)", "level": 0, "time": "1 Azione", "range": "Contatto", "desc": "Tratto Trucchetto Elfico (Alto Elfo): un oggetto toccato emette luce intensa per 6m e fioca per altri 6m per 1 ora."}
-    ],
-    "Gnomo": [
-        {"name": "Illusione Minore (Razza)", "level": 0, "time": "1 Azione", "range": "9m", "desc": "Tratto Illusione Naturale (Gnomo delle Foreste): crea un suono o un'immagine illusoria."}
-    ],
-    "Draconide": [
-        {"name": "Arma a Soffio (Razza)", "level": 0, "time": "1 Azione", "range": "Cono 4.5m / Linea 9m", "desc": "Tratto Ascendenza Draconica: esala energia distruttiva infliggendo 2d6 danni (TS dimezza)."}
-    ]
+def _format_it_spell_title(name: str) -> str:
+    """Normalizza le particelle italiane maiuscole provenienti da SPELL_EN_TO_IT (es. 'Dardo Di Fuoco' -> 'Dardo di Fuoco')."""
+    txt = str(name or "").strip()
+    for cap_tok, low_tok in ((" Di ", " di "), (" Dei ", " dei "), (" Del ", " del "), (" Delle ", " delle "), (" Della ", " della "), (" Degli ", " degli ")):
+        txt = txt.replace(cap_tok, low_tok)
+    return txt
+
+
+_WIZARD_CANTRIPS_CACHE = None
+
+
+def get_supported_wizard_cantrips():
+    """
+    Restituisce i trucchetti (livello 0) supportati della lista del Mago dal catalogo offline SRD/5e
+    come lista di dict: {'name_it', 'name_en', 'time', 'range', 'desc'}.
+    """
+    global _WIZARD_CANTRIPS_CACHE
+    if _WIZARD_CANTRIPS_CACHE is not None:
+        return [dict(c) for c in _WIZARD_CANTRIPS_CACHE]
+    from common.srd_offline import SPELL_EN_TO_IT, get_all_spells_offline
+
+    results = []
+    seen_en = set()
+    for sp in get_all_spells_offline():
+        if not isinstance(sp, dict):
+            continue
+        try:
+            lvl_i = int(sp.get("level_int", 99))
+        except (ValueError, TypeError):
+            continue
+        if lvl_i != 0:
+            continue
+        sp_cls = str(sp.get("class", "") or sp.get("dnd_class", "")).lower()
+        if "wizard" not in sp_cls and "mago" not in sp_cls:
+            continue
+        en_name = str(sp.get("name", "") or "").strip()
+        if not en_name or en_name.lower() in seen_en:
+            continue
+        seen_en.add(en_name.lower())
+        raw_it = SPELL_EN_TO_IT.get(en_name.lower(), sp.get("name_it", en_name))
+        it_name = _format_it_spell_title(raw_it)
+        results.append({
+            "name_it": it_name,
+            "name_en": en_name,
+            "time": str(sp.get("casting_time", "1 Azione") or "1 Azione").replace("1 action", "1 Azione").replace("1 minute", "1 minuto"),
+            "range": str(sp.get("range", "9m") or "9m"),
+            "desc": str(sp.get("desc", "") or ""),
+        })
+    results.sort(key=lambda c: c["name_it"].lower())
+    _WIZARD_CANTRIPS_CACHE = results
+    return [dict(c) for c in results]
+
+
+def validate_high_elf_cantrip_choice(choice: str):
+    """
+    Valida che la scelta per il trucchetto razziale dell'Alto Elfo appartenga alla lista
+    supportata dei trucchetti del Mago (PHB 2014 p. 23).
+    Ritorna `(ok: bool, canonical_name_it_or_error: str)`.
+    """
+    raw = str(choice or "").strip()
+    if not raw:
+        return False, "Seleziona un trucchetto valido dalla lista del Mago."
+    clean = raw.replace("(Razza)", "").replace("(Race)", "").strip().lower()
+    if "(" in clean and clean.endswith(")"):
+        clean_base = clean.split("(", 1)[0].strip()
+    else:
+        clean_base = clean
+    for entry in get_supported_wizard_cantrips():
+        it_low = entry["name_it"].lower()
+        en_low = entry["name_en"].lower()
+        if clean in (it_low, en_low) or clean_base in (it_low, en_low):
+            return True, entry["name_it"]
+    return False, f"'{raw}' non è un trucchetto valido nella lista supportata del Mago (PHB p. 23)."
+
+
+def _build_high_elf_cantrip_grant(choice: str = ""):
+    ok, canon_name = validate_high_elf_cantrip_choice(choice or "Luce")
+    if not ok:
+        canon_name = "Luce"
+    info = next((c for c in get_supported_wizard_cantrips() if c["name_it"].lower() == canon_name.lower()), None)
+    if info and info["name_it"].lower() != "luce":
+        desc_txt = f"Tratto Trucchetto Elfico (Alto Elfo, Intelligenza): {info['desc']}".strip()
+        time_txt = info["time"]
+        range_txt = info["range"]
+    else:
+        canon_name = "Luce"
+        desc_txt = "Tratto Trucchetto Elfico (Alto Elfo): un oggetto toccato emette luce intensa per 6m e fioca per altri 6m per 1 ora."
+        time_txt = "1 Azione"
+        range_txt = "Contatto"
+    return {
+        "name": f"{canon_name} (Razza)",
+        "name_base": canon_name,
+        "level": 0,
+        "time": time_txt,
+        "range": range_txt,
+        "desc": desc_txt,
+        "origin": "racial",
+        "feature_type": "racial_spell",
+        "racial_feature": "high_elf_cantrip",
+        "source_race": "Alto Elfo",
+        "spellcasting_ability": "INT",
+    }
+
+
+# Registro unificato delle feature razziali (tipizzazione semantica: 'racial_spell' vs 'racial_combat_ability')
+RACIAL_FEATURE_REGISTRY = {
+    "high_elf_cantrip": {
+        "name": "Luce (Razza)",
+        "level": 0,
+        "time": "1 Azione",
+        "range": "Contatto",
+        "desc": "Tratto Trucchetto Elfico (Alto Elfo): un oggetto toccato emette luce intensa per 6m e fioca per altri 6m per 1 ora.",
+        "origin": "racial",
+        "feature_type": "racial_spell",
+        "racial_feature": "high_elf_cantrip",
+        "source_race": "Alto Elfo",
+        "spellcasting_ability": "INT",
+    },
+    "drow_magic": {
+        "name": "Luci Danzanti (Razza)",
+        "level": 0,
+        "time": "1 Azione",
+        "range": "36m",
+        "desc": "Tratto Magia Drow (Elfo Oscuro): crea fino a 4 luci simili a torce o sfere fluttuanti che si muovono a comando.",
+        "origin": "racial",
+        "feature_type": "racial_spell",
+        "racial_feature": "drow_magic",
+        "source_race": "Elfo Oscuro (Drow)",
+        "spellcasting_ability": "CAR",
+    },
+    "natural_illusionist": {
+        "name": "Illusione Minore (Razza)",
+        "level": 0,
+        "time": "1 Azione",
+        "range": "9m",
+        "desc": "Tratto Illusione Naturale (Gnomo delle Foreste): crea un suono o un'immagine illusoria.",
+        "origin": "racial",
+        "feature_type": "racial_spell",
+        "racial_feature": "natural_illusionist",
+        "source_race": "Gnomo delle Foreste",
+        "spellcasting_ability": "INT",
+    },
+    "infernal_legacy": {
+        "name": "Taumaturgia (Razza)",
+        "level": 0,
+        "time": "1 Azione",
+        "range": "9m",
+        "desc": "Tratto Eredità Infernale: manifesta prodigi soprannaturali e amplifica la voce.",
+        "origin": "racial",
+        "feature_type": "racial_spell",
+        "racial_feature": "infernal_legacy",
+        "source_race": "Tiefling",
+        "spellcasting_ability": "CAR",
+    },
+    "levistus_legacy": {
+        "name": "Raggio di Gelo (Razza)",
+        "level": 0,
+        "time": "1 Azione",
+        "range": "18m",
+        "desc": "Tratto Stirpe di Levistus (Tiefling): un raggio gelido infligge 1d8 danni da freddo e riduce la velocità di 3m.",
+        "origin": "racial",
+        "feature_type": "racial_spell",
+        "racial_feature": "levistus_legacy",
+        "source_race": "Stirpe di Levistus",
+        "spellcasting_ability": "CAR",
+    },
+    "mephistopheles_legacy": {
+        "name": "Mano Magica (Razza)",
+        "level": 0,
+        "time": "1 Azione",
+        "range": "9m",
+        "desc": "Tratto Stirpe di Mephistopheles (Tiefling): evoca una mano spettrale che manipola oggetti a distanza.",
+        "origin": "racial",
+        "feature_type": "racial_spell",
+        "racial_feature": "mephistopheles_legacy",
+        "source_race": "Stirpe di Mephistopheles",
+        "spellcasting_ability": "CAR",
+    },
+    "breath_weapon": {
+        "name": "Arma a Soffio",
+        "action_cost": "1 Azione",
+        "save_dc_ability": "COS",
+        "reset_on": "short",
+        "uses_max": 1,
+        "desc": "Tratto Ascendenza Draconica (PHB p. 34): esala energia elementale (2d6/3d6/4d6/5d6 ai liv. 1/6/11/16; CD = 8 + COS + PB; 1/riposo breve o lungo).",
+        "origin": "racial",
+        "feature_type": "racial_combat_ability",
+        "racial_feature": "breath_weapon",
+        "source_race": "Draconide",
+    },
+    "aasimar_light": {
+        "name": "Luce (Razza)",
+        "level": 0,
+        "time": "1 Azione",
+        "range": "Contatto",
+        "desc": "Tratto Luce Divina (Aasimar): un oggetto toccato emette luce intensa per 6m e fioca per altri 6m per 1 ora (Carisma).",
+        "origin": "racial",
+        "feature_type": "racial_spell",
+        "racial_feature": "aasimar_light",
+        "source_race": "Aasimar",
+        "spellcasting_ability": "CAR",
+    },
+    "fire_genasi_magic": {
+        "name": "Produrre Fiamma (Razza)",
+        "level": 0,
+        "time": "1 Azione",
+        "range": "Personale/9m",
+        "desc": "Tratto Portatore della Fiamma (Genasi del Fuoco): genera una fiamma che illumina o infligge 1d8 danni da fuoco (Costituzione).",
+        "origin": "racial",
+        "feature_type": "racial_spell",
+        "racial_feature": "fire_genasi_magic",
+        "source_race": "Genasi del Fuoco",
+        "spellcasting_ability": "COS",
+    },
+    "water_genasi_magic": {
+        "name": "Modellare Acqua (Razza)",
+        "level": 0,
+        "time": "1 Azione",
+        "range": "9m",
+        "desc": "Tratto Richiamo dell'Onda (Genasi dell'Acqua): manipola fino a un cubo di 1.5m di acqua (Costituzione).",
+        "origin": "racial",
+        "feature_type": "racial_spell",
+        "racial_feature": "water_genasi_magic",
+        "source_race": "Genasi dell'Acqua",
+        "spellcasting_ability": "COS",
+    },
+    "yuanti_innate_spellcasting": {
+        "name": "Spruzzo Velenoso (Razza)",
+        "level": 0,
+        "time": "1 Azione",
+        "range": "3m",
+        "desc": "Tratto Lancio Innato (Yuan-ti Purosangue): proietta gas nocivo infliggendo 1d12 danni da veleno (TS Costituzione, Carisma).",
+        "origin": "racial",
+        "feature_type": "racial_spell",
+        "racial_feature": "yuanti_innate_spellcasting",
+        "source_race": "Yuan-ti Purosangue",
+        "spellcasting_ability": "CAR",
+    },
+    "fairy_magic": {
+        "name": "Artificio Druidico (Razza)",
+        "level": 0,
+        "time": "1 Azione",
+        "range": "9m",
+        "desc": "Tratto Magia Fatata (Fata): crea piccoli effetti naturali e sensoriali (Carisma).",
+        "origin": "racial",
+        "feature_type": "racial_spell",
+        "racial_feature": "fairy_magic",
+        "source_race": "Fata",
+        "spellcasting_ability": "CAR",
+    },
 }
+
+# Solo incantesimi razziali veri e propri (esclude capacità di combattimento come 'breath_weapon' — TASK-049)
+RACIAL_SPELL_FEATURE_GRANTS = {
+    k: v for k, v in RACIAL_FEATURE_REGISTRY.items() if v.get("feature_type") == "racial_spell"
+}
+
+# Solo capacità razziali di combattimento non-incantesimo (es. Arma a Soffio del Draconide)
+RACIAL_COMBAT_ABILITY_GRANTS = {
+    k: v for k, v in RACIAL_FEATURE_REGISTRY.items() if v.get("feature_type") == "racial_combat_ability"
+}
+
+# Mapping retrocompatibile indicizzato esclusivamente per razze base con incantesimi propri e sottorazze specifiche.
+# Le chiavi generiche "Elfo", "Gnomo" (AUD-008a) e "Draconide"/"Dragonborn" (TASK-049) sono state rimosse.
+RACE_STARTING_SPELLS = {
+    "Tiefling": [dict(RACIAL_SPELL_FEATURE_GRANTS["infernal_legacy"])],
+    "Stirpe di Levistus": [dict(RACIAL_SPELL_FEATURE_GRANTS["levistus_legacy"])],
+    "Stirpe di Mephistopheles": [dict(RACIAL_SPELL_FEATURE_GRANTS["mephistopheles_legacy"])],
+    "Alto Elfo": [dict(RACIAL_SPELL_FEATURE_GRANTS["high_elf_cantrip"])],
+    "High Elf": [dict(RACIAL_SPELL_FEATURE_GRANTS["high_elf_cantrip"])],
+    "Elfo Oscuro (Drow)": [dict(RACIAL_SPELL_FEATURE_GRANTS["drow_magic"])],
+    "Drow": [dict(RACIAL_SPELL_FEATURE_GRANTS["drow_magic"])],
+    "Gnomo delle Foreste": [dict(RACIAL_SPELL_FEATURE_GRANTS["natural_illusionist"])],
+    "Forest Gnome": [dict(RACIAL_SPELL_FEATURE_GRANTS["natural_illusionist"])],
+    "Aasimar": [dict(RACIAL_SPELL_FEATURE_GRANTS["aasimar_light"])],
+    "Genasi del Fuoco": [dict(RACIAL_SPELL_FEATURE_GRANTS["fire_genasi_magic"])],
+    "Fire Genasi": [dict(RACIAL_SPELL_FEATURE_GRANTS["fire_genasi_magic"])],
+    "Genasi dell'Acqua": [dict(RACIAL_SPELL_FEATURE_GRANTS["water_genasi_magic"])],
+    "Water Genasi": [dict(RACIAL_SPELL_FEATURE_GRANTS["water_genasi_magic"])],
+    "Yuan-ti Purosangue": [dict(RACIAL_SPELL_FEATURE_GRANTS["yuanti_innate_spellcasting"])],
+    "Yuan-ti Pureblood": [dict(RACIAL_SPELL_FEATURE_GRANTS["yuanti_innate_spellcasting"])],
+    "Fata": [dict(RACIAL_SPELL_FEATURE_GRANTS["fairy_magic"])],
+    "Fairy": [dict(RACIAL_SPELL_FEATURE_GRANTS["fairy_magic"])],
+}
+
+_SUBRACE_EN_TO_IT_ALIASES = {
+    "high elf": "Alto Elfo",
+    "wood elf": "Elfo dei Boschi",
+    "dark elf": "Elfo Oscuro (Drow)",
+    "drow": "Elfo Oscuro (Drow)",
+    "hill dwarf": "Nano delle Colline",
+    "mountain dwarf": "Nano delle Montagne",
+    "gray dwarf": "Nano Grigio (Duergar)",
+    "grey dwarf": "Nano Grigio (Duergar)",
+    "duergar": "Nano Grigio (Duergar)",
+    "lightfoot halfling": "Halfling Piedelesto",
+    "stout halfling": "Halfling Tozzo",
+    "ghostwise halfling": "Halfling Spettrale",
+    "rock gnome": "Gnomo delle Rocce",
+    "forest gnome": "Gnomo delle Foreste",
+    "deep gnome": "Gnomo del Profondo (Svirfneblin)",
+    "svirfneblin": "Gnomo del Profondo (Svirfneblin)",
+}
+
+
+def resolve_character_racial_features(char_or_dict):
+    """
+    Risolve la lista canonica di `racial_features` possedute da un personaggio
+    in base a razza base, sottorazza specifica e tratti/origini espliciti.
+    - Non inferisce mai tratti di sottorazza da 'Elfo'/'Elf' o 'Gnomo'/'Gnome' generici.
+    - Ignora i blocchi di anteprima catalogo ('Sottorazze & Varianti:').
+    - Preserva le origini personalizzate di Tasha senza rimuovere né duplicare feature.
+    """
+    from common.races_data import RACES
+    from common.i18n import translate_race
+    from common.character_schema import _SUBRACE_PREVIEW_BLOCK_RE
+
+    is_obj = not isinstance(char_or_dict, dict)
+
+    def _get(key, default=None):
+        if not is_obj:
+            return char_or_dict.get(key, default)
+        val = getattr(char_or_dict, key, None)
+        if val is not None and val != "":
+            return val
+        fs = getattr(char_or_dict, "full_sheet", None)
+        if isinstance(fs, dict) and key in fs:
+            return fs.get(key, default)
+        return default if val is None else val
+
+    raw_race = str(_get("race", "") or "").strip()
+    raw_sub = str(_get("subrace", "") or "").strip()
+    race_low = raw_race.lower()
+    sub_low = raw_sub.lower()
+
+    # Espandi stringhe combinate IT/EN (es. 'High Elf', 'Drow', 'Forest Gnome', 'Svirfneblin')
+    canon_race = translate_race(raw_race, "it") if raw_race else ""
+    canon_sub = raw_sub
+    if canon_race not in RACES:
+        if any(k in race_low for k in ("alto elfo", "high elf")):
+            canon_race, canon_sub = "Elfo", "Alto Elfo"
+        elif any(k in race_low for k in ("elfo dei boschi", "wood elf")):
+            canon_race, canon_sub = "Elfo", "Elfo dei Boschi"
+        elif any(k in race_low for k in ("elfo oscuro", "dark elf", "drow")):
+            canon_race, canon_sub = "Elfo", "Elfo Oscuro (Drow)"
+        elif any(k in race_low for k in ("gnomo delle foreste", "forest gnome")):
+            canon_race, canon_sub = "Gnomo", "Gnomo delle Foreste"
+        elif any(k in race_low for k in ("gnomo delle rocce", "rock gnome")):
+            canon_race, canon_sub = "Gnomo", "Gnomo delle Rocce"
+        elif any(k in race_low for k in ("gnomo del profondo", "deep gnome", "svirfneblin")):
+            canon_race, canon_sub = "Gnomo", "Gnomo del Profondo (Svirfneblin)"
+        elif any(k in race_low for k in ("nano delle colline", "hill dwarf")):
+            canon_race, canon_sub = "Nano", "Nano delle Colline"
+        elif any(k in race_low for k in ("nano delle montagne", "mountain dwarf")):
+            canon_race, canon_sub = "Nano", "Nano delle Montagne"
+        elif any(k in race_low for k in ("nano grigio", "gray dwarf", "grey dwarf", "duergar")):
+            canon_race, canon_sub = "Nano", "Nano Grigio (Duergar)"
+        elif "mezzelf" in race_low or "half-elf" in race_low or "half elf" in race_low:
+            canon_race = "Mezzelfo"
+        elif "mezzorc" in race_low or "half-orc" in race_low or "half orc" in race_low:
+            canon_race = "Mezzorco"
+        elif "draconid" in race_low or "dragonborn" in race_low:
+            canon_race = "Draconide"
+        elif "tiefling" in race_low:
+            canon_race = "Tiefling"
+        elif "elf" in race_low and not any(k in race_low for k in ("eladrin", "shadar-kai", "shadar kai")):
+            canon_race = "Elfo"
+        elif "gnom" in race_low:
+            canon_race = "Gnomo"
+
+    if canon_sub:
+        cs_l = canon_sub.lower()
+        if cs_l in _SUBRACE_EN_TO_IT_ALIASES:
+            canon_sub = _SUBRACE_EN_TO_IT_ALIASES[cs_l]
+        elif canon_race in RACES:
+            for sk in RACES[canon_race].get("subraces", {}):
+                if sk.lower() == cs_l:
+                    canon_sub = sk
+                    break
+
+    feats = []
+    if canon_race in RACES:
+        r_info = RACES[canon_race]
+        feats.extend(r_info.get("racial_features", []))
+        if canon_sub:
+            sub_info = r_info.get("subraces", {}).get(canon_sub)
+            if isinstance(sub_info, dict):
+                feats.extend(sub_info.get("racial_features", []))
+
+    # Raccogli tratti/feature espliciti ripulendo l'anteprima catalogo 'Sottorazze & Varianti:'
+    explicit_blobs = []
+    for key_lst in ("racial_features", "traits", "features_list"):
+        vals = _get(key_lst, None)
+        if isinstance(vals, (list, tuple, set)):
+            for entry in vals:
+                if isinstance(entry, dict):
+                    explicit_blobs.append(f"{entry.get('name', '')} {entry.get('desc', '')}".lower())
+                else:
+                    explicit_blobs.append(str(entry or "").lower())
+    raw_feat_str = str(_get("features", "") or "")
+    if raw_feat_str:
+        stripped = _SUBRACE_PREVIEW_BLOCK_RE.sub("", raw_feat_str).lower()
+        explicit_blobs.append(stripped)
+    explicit_text = " | ".join(explicit_blobs)
+
+    # Aggiungi feature esplicite già presenti in racial_features
+    raw_rf = _get("racial_features", None)
+    if isinstance(raw_rf, (list, tuple, set)):
+        for rf in raw_rf:
+            rf_s = str(rf or "").strip()
+            if rf_s and rf_s not in feats:
+                feats.append(rf_s)
+
+    # Varianti Mezzelfo (SCAG / PHB): solo se esplicitamente indicate in subrace o tratti
+    if canon_race == "Mezzelfo":
+        combo_he = f"{sub_low} | {explicit_text}"
+        if any(k in combo_he for k in ("variante alto elfo", "high elf variant", "trucchetto elfico", "high elf cantrip", "high_elf_cantrip")):
+            feats.append("high_elf_cantrip")
+        elif any(k in combo_he for k in ("variante drow", "drow half-elf", "drow variant", "magia drow", "drow magic", "drow_magic")):
+            feats.append("drow_magic")
+
+    # Fallback legacy per Elfo/Gnomo/Tiefling senza subrace ma con tratto esplicito (ripulito dai blocchi preview)
+    if not canon_sub and explicit_text:
+        if canon_race == "Elfo":
+            if any(k in explicit_text for k in ("trucchetto elfico", "high elf cantrip", "high_elf_cantrip")):
+                feats.append("high_elf_cantrip")
+            elif any(k in explicit_text for k in ("magia drow", "drow magic", "drow_magic")):
+                feats.append("drow_magic")
+        elif canon_race == "Gnomo":
+            if any(k in explicit_text for k in ("illusione naturale", "natural illusionist", "natural_illusionist")):
+                feats.append("natural_illusionist")
+        elif canon_race == "Tiefling":
+            if "stirpe di levistus" in explicit_text or "bloodline of levistus" in explicit_text:
+                feats = [f for f in feats if f != "infernal_legacy"]
+                feats.append("levistus_legacy")
+            elif "stirpe di mephistopheles" in explicit_text or "stirpe di mefistofele" in explicit_text or "bloodline of mephistopheles" in explicit_text:
+                feats = [f for f in feats if f != "infernal_legacy"]
+                feats.append("mephistopheles_legacy")
+
+    # Stirpi Tiefling (MToF): Levistus / Mephistopheles sostituiscono Taumaturgia di Asmodeus/Zariel
+    if canon_race == "Tiefling":
+        if "levistus" in sub_low:
+            feats = [f for f in feats if f != "infernal_legacy"]
+            feats.append("levistus_legacy")
+        elif "mephistopheles" in sub_low or "mefistofele" in sub_low:
+            feats = [f for f in feats if f != "infernal_legacy"]
+            feats.append("mephistopheles_legacy")
+
+    # Razze esotiche 2014 supportate nel catalogo (common/srd_exotic_races.py)
+    if "aasimar" in race_low:
+        feats.append("aasimar_light")
+    elif ("genasi" in race_low and any(k in race_low or k in sub_low for k in ("fuoco", "fire"))):
+        feats.append("fire_genasi_magic")
+    elif ("genasi" in race_low and any(k in race_low or k in sub_low for k in ("acqua", "water"))):
+        feats.append("water_genasi_magic")
+    elif "yuan-ti" in race_low or "yuanti" in race_low:
+        feats.append("yuanti_innate_spellcasting")
+    elif race_low in ("fata", "fairy"):
+        feats.append("fairy_magic")
+
+    # Deduplica preservando l'ordine
+    return list(dict.fromkeys(feats))
+
+
+def resolve_racial_starting_spells(char_or_dict):
+    """Restituisce copie degli incantesimi razziali veri concessi dalle feature possedute (esclude combat abilities)."""
+    is_obj = not isinstance(char_or_dict, dict)
+    raw_he = None
+    if is_obj:
+        raw_he = getattr(char_or_dict, "high_elf_cantrip", None)
+        if not raw_he:
+            fs = getattr(char_or_dict, "full_sheet", None)
+            if isinstance(fs, dict):
+                raw_he = fs.get("high_elf_cantrip", "")
+    else:
+        raw_he = char_or_dict.get("high_elf_cantrip", "")
+    he_choice = str(raw_he or "").strip()
+    grants = []
+    for feat_id in resolve_character_racial_features(char_or_dict):
+        if feat_id == "high_elf_cantrip":
+            grants.append(_build_high_elf_cantrip_grant(he_choice))
+            continue
+        tpl = RACIAL_SPELL_FEATURE_GRANTS.get(feat_id)
+        if tpl:
+            grants.append(dict(tpl))
+    return grants
+
+
+def resolve_racial_combat_abilities(char_or_dict):
+    """Restituisce copie delle capacità razziali di combattimento non-incantesimo (es. Arma a Soffio)."""
+    grants = []
+    for feat_id in resolve_character_racial_features(char_or_dict):
+        tpl = RACIAL_COMBAT_ABILITY_GRANTS.get(feat_id)
+        if tpl:
+            grants.append(dict(tpl))
+    return grants
 
 RACE_DEFAULT_SKILLS = {
     "Elfo": ["Percezione"],
@@ -424,10 +905,11 @@ def apply_class_and_race_starter_kit(char_obj_or_dict):
     char_class = get_attr("char_class", "") or get_attr("character_class", "")
     race = get_attr("race", "")
     attributes = get_attr("attributes", {})
+    already_applied = bool(get_attr("starting_kit_applied", False))
     
-    # 1. Equipaggiamento di classe
+    # 1. Equipaggiamento di classe (eseguito una sola volta; idempotente su chiamate ripetute)
     kit_info = CLASS_STARTING_KITS.get(char_class)
-    if kit_info:
+    if kit_info and not already_applied:
         items = [item.copy() for item in kit_info["items"]]
         has_shield = kit_info.get("ac_shield", 0) > 0
         
@@ -470,45 +952,151 @@ def apply_class_and_race_starter_kit(char_obj_or_dict):
         computed_ac = calculate_initial_ac(char_class, attributes, has_shield=has_shield)
         set_attr("ac", computed_ac)
 
-    # 2. Incantesimi di classe e razza
+    # 2. Incantesimi di classe e razza (risoluzione per feature canonica + dedup per nome e provenienza)
     spellbook = get_attr("spellbook", [])
     if not isinstance(spellbook, list):
         spellbook = []
         
-    existing_spell_names = {s.get("name") for s in spellbook if isinstance(s, dict)}
+    existing_spell_names = {
+        str(s.get("name", "")).strip().lower()
+        for s in spellbook
+        if isinstance(s, dict) and s.get("name")
+    }
+    existing_racial_keys = {
+        (
+            str(s.get("origin", "")).strip().lower(),
+            str(s.get("racial_feature", "")).strip().lower(),
+            int(s.get("level", 0) or 0),
+        )
+        for s in spellbook
+        if isinstance(s, dict) and str(s.get("origin", "")).strip().lower() == "racial" and s.get("racial_feature")
+    }
     
-    # Aggiungi incantesimi di classe
-    class_spells_info = CLASS_STARTING_SPELLS.get(char_class)
-    if class_spells_info:
+    # Determina la mappa classi effettiva per il calcolo indipendente di Pact Magic vs Spellcasting
+    from common.character_schema import calculate_multiclass_spell_slots, calculate_pact_magic_slots
+    raw_classes = get_attr("classes", None)
+    try:
+        total_lvl = max(1, int(get_attr("level", 1) or 1))
+    except (ValueError, TypeError):
+        total_lvl = 1
+    if isinstance(raw_classes, dict) and raw_classes:
+        classes_map = dict(raw_classes)
+    elif char_class:
+        classes_map = {str(char_class).split("/")[0].strip(): total_lvl}
+    else:
+        classes_map = {}
+
+    # Aggiungi incantesimi di classe (senza duplicare quelli già presenti)
+    primary_cls = str(char_class).split("/")[0].strip() if char_class else ""
+    class_spells_info = CLASS_STARTING_SPELLS.get(char_class) or CLASS_STARTING_SPELLS.get(primary_cls)
+    if class_spells_info and not already_applied:
         for sp in class_spells_info.get("spells", []):
-            if sp.get("name") not in existing_spell_names:
+            sp_nm_low = str(sp.get("name", "")).strip().lower()
+            if sp_nm_low and sp_nm_low not in existing_spell_names:
                 spellbook.append(sp.copy())
-                existing_spell_names.add(sp.get("name"))
-                
-        # Inizializza gli slot incantesimo
-        slots_count = class_spells_info.get("slots_lvl1", 0)
-        spell_slots = get_attr("spell_slots", {})
-        if not isinstance(spell_slots, dict):
-            spell_slots = {str(i): {"max": 0, "current": 0} for i in range(1, 10)}
-            
-        if "1" not in spell_slots or not isinstance(spell_slots["1"], dict):
-            spell_slots["1"] = {"max": slots_count, "current": slots_count}
+                existing_spell_names.add(sp_nm_low)
+
+    # Inizializza / aggiorna Pact Magic (Warlock) separatamente dagli slot Incantesimi standard (AUD-008b)
+    calc_pact = calculate_pact_magic_slots(classes_map)
+    if calc_pact.get("max", 0) > 0:
+        cur_pact = get_attr("pact_slots", None)
+        if isinstance(cur_pact, dict) and int(cur_pact.get("max", 0) or 0) > 0:
+            old_pmx = max(0, int(cur_pact.get("max", 0) or 0))
+            old_pcur = max(0, int(cur_pact.get("current", old_pmx) if cur_pact.get("current") is not None else old_pmx))
+            new_pmx = max(old_pmx, int(calc_pact["max"]))
+            new_plvl = max(int(cur_pact.get("level", 0) or 0), int(calc_pact["level"]))
+            new_pcur = min(new_pmx, old_pcur + max(0, new_pmx - old_pmx))
+            set_attr("pact_slots", {"max": new_pmx, "current": new_pcur, "level": new_plvl})
         else:
-            spell_slots["1"]["max"] = max(spell_slots["1"].get("max", 0), slots_count)
-            spell_slots["1"]["current"] = spell_slots["1"]["max"]
-            
-        set_attr("spell_slots", spell_slots)
+            set_attr("pact_slots", dict(calc_pact))
+
+    # Inizializza slot Incantesimi standard solo per classi incantatrici non-Warlock
+    spell_slots = get_attr("spell_slots", None)
+    if not isinstance(spell_slots, dict):
+        spell_slots = {str(i): {"max": 0, "current": 0} for i in range(1, 10)}
+    for i_s in range(1, 10):
+        l_k = str(i_s)
+        if l_k not in spell_slots:
+            spell_slots[l_k] = {"max": 0, "current": 0}
+
+    is_multiclassed = len(classes_map) > 1
+    subclass_str = str(get_attr("subclass", "") or "")
+    if is_multiclassed or total_lvl > 1:
+        mc_slots = calculate_multiclass_spell_slots(classes_map, subclass_str)
+        if any(v.get("max", 0) > 0 for v in mc_slots.values()):
+            for l_k, calc_ent in mc_slots.items():
+                new_mx = int(calc_ent.get("max", 0) or 0)
+                cur_ent = spell_slots.get(l_k)
+                if isinstance(cur_ent, dict):
+                    old_mx = max(0, int(cur_ent.get("max", 0) or 0))
+                    old_cur = max(0, int(cur_ent.get("current", old_mx) if cur_ent.get("current") is not None else old_mx))
+                    if new_mx > old_mx:
+                        cur_ent["max"] = new_mx
+                        cur_ent["current"] = min(new_mx, old_cur + (new_mx - old_mx)) if old_mx > 0 else new_mx
+                else:
+                    spell_slots[l_k] = {"max": new_mx, "current": new_mx}
+    elif class_spells_info and not already_applied:
+        slots_count = int(class_spells_info.get("slots_lvl1", 0) or 0)
+        if slots_count > 0:
+            if "1" not in spell_slots or not isinstance(spell_slots["1"], dict):
+                spell_slots["1"] = {"max": slots_count, "current": slots_count}
+            else:
+                spell_slots["1"]["max"] = max(int(spell_slots["1"].get("max", 0) or 0), slots_count)
+                spell_slots["1"]["current"] = spell_slots["1"]["max"]
+
+    set_attr("spell_slots", spell_slots)
         
-    # Aggiungi incantesimi/tratti razziali
-    race_spells = RACE_STARTING_SPELLS.get(race, [])
-    for sp in race_spells:
-        if sp.get("name") not in existing_spell_names:
-            spellbook.append(sp.copy())
-            existing_spell_names.add(sp.get("name"))
+    # Aggiungi incantesimi/tratti razziali solo per feature effettivamente possedute (AUD-008a / TASK-049)
+    for sp in resolve_racial_starting_spells(char_obj_or_dict):
+        sp_nm_low = str(sp.get("name", "")).strip().lower()
+        r_key = (
+            str(sp.get("origin", "racial")).strip().lower(),
+            str(sp.get("racial_feature", "")).strip().lower(),
+            int(sp.get("level", 0) or 0),
+        )
+        if sp_nm_low not in existing_spell_names and r_key not in existing_racial_keys:
+            spellbook.append(dict(sp))
+            existing_spell_names.add(sp_nm_low)
+            if r_key[1]:
+                existing_racial_keys.add(r_key)
+
+    # Aggiungi risorse per capacità razziali di combattimento (es. Arma a Soffio 1/riposo breve — TASK-049)
+    combat_abs = resolve_racial_combat_abilities(char_obj_or_dict)
+    if combat_abs:
+        cust_res = get_attr("custom_resources", None)
+        if not isinstance(cust_res, list):
+            cust_res = []
+        existing_res_names = {
+            str(r.get("name", "")).strip().lower()
+            for r in cust_res
+            if isinstance(r, dict)
+        }
+        existing_res_feats = {
+            str(r.get("racial_feature", "")).strip().lower()
+            for r in cust_res
+            if isinstance(r, dict) and r.get("racial_feature")
+        }
+        for ab in combat_abs:
+            ab_name = str(ab.get("name", "")).strip()
+            ab_feat = str(ab.get("racial_feature", "")).strip().lower()
+            if ab_name.lower() not in existing_res_names and ab_feat not in existing_res_feats:
+                u_max = max(1, int(ab.get("uses_max", 1) or 1))
+                cust_res.append({
+                    "name": ab_name,
+                    "current": u_max,
+                    "max": u_max,
+                    "reset_on": str(ab.get("reset_on", "short")),
+                    "origin": "racial",
+                    "racial_feature": ab.get("racial_feature", ""),
+                })
+                existing_res_names.add(ab_name.lower())
+                if ab_feat:
+                    existing_res_feats.add(ab_feat)
+        set_attr("custom_resources", cust_res)
 
     # Aggiungi competenze abilità iniziali di classe se non ancora definite
     skills = get_attr("skills", None)
-    if isinstance(skills, dict):
+    if isinstance(skills, dict) and not already_applied:
         total_p = sum(skills.values()) if skills else 0
         if total_p == 0 and char_class in CLASS_DEFAULT_SKILLS:
             for sk in CLASS_DEFAULT_SKILLS[char_class]:

@@ -505,6 +505,7 @@ class DM_GUI(DMCampaignSessionMixin):
         self.player_menu.add_command(label=_t("ctx_modify_conditions"), command=self.open_conditions_dialog)
         self.player_menu.add_command(label="💀 Tira Death Save (d20)", command=self.roll_selected_death_save)
         self.player_menu.add_command(label=_t("ctx_execute_action"), command=self.open_action_dialog)
+        self.player_menu.add_command(label="🐲 Arma a Soffio (Targeting AoE)...", command=self.start_dm_breath_weapon_targeting)
         self.player_menu.add_command(label=_t("ctx_set_aura"), command=self.open_aura_dialog)
         self.player_menu.add_command(label=_t("ctx_light_source"), command=self.open_light_source_dialog)
         self.player_menu.add_command(label="📐 Imposta Quota / Altitudine (3D)...", command=self.open_elevation_dialog)
@@ -1269,6 +1270,9 @@ class DM_GUI(DMCampaignSessionMixin):
             self._aoe_pending_origin = None
         if except_tool != "aoe" and getattr(self, "map_canvas", None) and getattr(self.map_canvas, "aoe_preview_params", None):
             self.map_canvas.aoe_preview_params = None
+            self.map_canvas._last_aoe_preview_hex = None
+            self.map_canvas._last_aoe_preview_world_ft = None
+            self.map_canvas._last_aoe_preview_result = None
             self.map_canvas.delete("aoe_preview")
 
         if except_tool != "fow" and getattr(self, "fow_mode_var", None):
@@ -2458,11 +2462,111 @@ class DM_GUI(DMCampaignSessionMixin):
         finally:
             menu.grab_release()
 
+    def start_dm_breath_weapon_targeting(self, actor_name=None):
+        """Avvia il targeting AoE interattivo per l'Arma a Soffio del token Draconide selezionato dal DM."""
+        from common.aoe_geometry import get_dragonborn_breath_aoe_spec
+        from common.starter_equipment import resolve_character_racial_features
+
+        target_name = actor_name or self.get_selected_player_name()
+        if not target_name:
+            self.show_toast("Seleziona prima un token Draconide.", title="🐲 Arma a Soffio", toast_type="warning")
+            return False
+        actor = self.server.game_state.find_player(target_name)
+        if not actor:
+            return False
+        if "breath_weapon" not in resolve_character_racial_features(actor):
+            self.show_toast(f"{actor.name} non possiede il privilegio razziale Arma a Soffio.", title="🐲 Arma a Soffio", toast_type="warning")
+            return False
+        origin_pos = list(actor.position[:2]) if isinstance(getattr(actor, "position", None), (list, tuple)) and len(actor.position) >= 2 else [0, 0]
+        spec = get_dragonborn_breath_aoe_spec(actor)
+        self._deactivate_all_map_tools(except_tool="aoe")
+        self.aoe_mode = True
+        self.aoe_params = {
+            "mode": "breath_weapon",
+            "actor_name": actor.name,
+            "origin": origin_pos,
+            "area_shape": spec["shape"],
+        }
+        if getattr(self, "map_canvas", None):
+            self.map_canvas._last_aoe_preview_result = None
+            self.map_canvas._last_aoe_preview_world_ft = None
+            self.map_canvas.aoe_preview_params = {
+                "engine": "tactical_aoe",
+                "type": spec["shape"],
+                "shape": spec["shape"],
+                "origin": origin_pos,
+                "origin_entity_name": actor.name,
+                "length_ft": spec["length_ft"],
+                "width_ft": spec["width_ft"],
+                "cone_half_angle_deg": spec["cone_half_angle_deg"],
+                "color": spec["color"],
+                "label": f"Arma a Soffio di {actor.name} ({spec['ancestry']} - {spec['damage_type']})",
+                "save_label": f"{spec['damage_dice']} | TS {spec['save_ability']} CD {spec['save_dc']}",
+                "cancel_on_right_click": True,
+            }
+            try:
+                self.map_canvas.config(cursor="tcross")
+            except Exception:
+                pass
+            self.map_canvas._draw_aoe_preview()
+        self.show_toast(
+            f"Scegli la direzione per l'Arma a Soffio di {actor.name} ({spec['area_it']}). Click DX / ESC per annullare.",
+            title="🐲 Arma a Soffio (DM)",
+            toast_type="info",
+        )
+        return True
+
     def on_hex_clicked(self, clicked_hex):
         if not self.server.game_state.current_map: return
 
         if getattr(self, "aoe_mode", False) and getattr(self, "aoe_params", None):
             params = dict(self.aoe_params)
+            if params.get("mode") == "breath_weapon":
+                from common.aoe_geometry import map_coord_to_world_feet, resolve_direction_angle_deg
+                from server.rules.class_abilities import handle_class_feature_request
+                origin_pos = list(params.get("origin") or [0, 0])
+                preview_res = getattr(getattr(self, "map_canvas", None), "_last_aoe_preview_result", None)
+                direction_deg = getattr(preview_res, "direction_deg", None) if preview_res is not None else None
+                if direction_deg is None:
+                    g_type = self.server.game_state.current_map.get("grid_type", "hex")
+                    try:
+                        ox_ft, oy_ft = map_coord_to_world_feet(origin_pos, grid_type=g_type)
+                        direction_deg = resolve_direction_angle_deg(
+                            (ox_ft, oy_ft),
+                            target_point=[clicked_hex.q, clicked_hex.r],
+                            grid_type=g_type,
+                        )
+                    except ValueError:
+                        self.show_toast("Clicca una direzione valida attorno al token.", title="🐲 Direzione Non Valida", toast_type="warning")
+                        return
+                dm_actor = type("DMCaster", (), {"name": "DM", "role": "DM", "conn": None, "conditions": []})()
+                handle_class_feature_request(
+                    {
+                        "feature": "breath_weapon",
+                        "actor_name": params.get("actor_name"),
+                        "origin": origin_pos,
+                        "direction_deg": round(float(direction_deg), 4),
+                        "target_point": [clicked_hex.q, clicked_hex.r],
+                        "area_shape": params.get("area_shape"),
+                    },
+                    dm_actor,
+                    self.server.game_state,
+                )
+                self.aoe_mode = False
+                self.aoe_params = None
+                if getattr(self, "map_canvas", None):
+                    self.map_canvas.aoe_preview_params = None
+                    self.map_canvas._last_aoe_preview_hex = None
+                    self.map_canvas._last_aoe_preview_world_ft = None
+                    self.map_canvas._last_aoe_preview_result = None
+                    self.map_canvas.delete("aoe_preview")
+                    try:
+                        self.map_canvas.config(cursor="")
+                    except Exception:
+                        pass
+                self.redraw_map_and_players()
+                return
+
             aoe_type = params.get("type", "sfera")
             sel_caster_name = self.get_selected_player_name()
             sel_caster = self.server.game_state.find_player(sel_caster_name) if sel_caster_name else None
@@ -4481,7 +4585,8 @@ fg=TEXT_COLOR, borderwidth=0, highlightthickness=0, font=FONT_MAIN)
         from tkinter import simpledialog
         owner = simpledialog.askstring("Imposta Proprietario", f"Chi controlla {player_name}? (Nome esatto del giocatore, vuoto per DM):", parent=self.master, initialvalue=getattr(player, 'owner', '') or '')
         if owner is not None:
-            player.owner = owner.strip() if owner.strip() else None
+            with self.server.game_state.lock:
+                player.owner = owner.strip() if owner.strip() else None
             self.server.game_state._trigger_gui_update()
             from common.protocol import make_game_state
             from server.network import broadcast

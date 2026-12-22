@@ -45,7 +45,15 @@ def handle_give_item_request(data, player, game_state):
     err_msg = None
     donated_item = None
     with game_state.lock:
+        prev_recip_calc_ac = None
+        prev_sender_calc_ac = None
+        removed_sender_item_id = None
         if recip_sheet:
+            try:
+                from common.item_modifiers import compute_effective_ac
+                prev_recip_calc_ac = compute_effective_ac(recip_sheet)
+            except Exception:
+                pass
             if not isinstance(recip_sheet.get("inventory_grid"), list):
                 recip_sheet["inventory_grid"] = [None] * 25
             can_stack = any(
@@ -56,6 +64,11 @@ def handle_give_item_request(data, player, game_state):
                 err_msg = f"Lo zaino di {target_name} è pieno!"
 
         if not err_msg and sender_sheet and isinstance(sender_sheet.get("inventory_grid"), list):
+            try:
+                from common.item_modifiers import compute_effective_ac
+                prev_sender_calc_ac = compute_effective_ac(sender_sheet)
+            except Exception:
+                pass
             s_grid = sender_sheet["inventory_grid"]
             found_in_sender = False
             candidate_indices = []
@@ -73,6 +86,7 @@ def handle_give_item_request(data, player, game_state):
                     if curr_q > give_qty:
                         slot["qty"] = curr_q - give_qty
                     else:
+                        removed_sender_item_id = str(slot.get("item_id", "") or "").strip() or None
                         s_grid[s_idx] = None
                     found_in_sender = True
                     break
@@ -80,13 +94,16 @@ def handle_give_item_request(data, player, game_state):
                 err_msg = "Non possiedi questo oggetto nello zaino."
 
         if not err_msg:
-            # Inserisci nel primo slot libero o impila nel destinatario
+            # Inserisci nel primo slot libero o impila nel destinatario con un nuovo item_id stabile
+            from common.character_schema import ensure_inventory_item_id
             donated_item = dict(item)
             donated_item.pop("_from_slot", None)
             donated_item.pop("_sender", None)
+            donated_item.pop("item_id", None)
             donated_item["qty"] = give_qty
             donated_item["attuned"] = False
             donated_item["container"] = "backpack"
+            ensure_inventory_item_id(donated_item)
             if recip_sheet:
                 placed = False
                 for s_idx, slot in enumerate(recip_sheet["inventory_grid"]):
@@ -103,20 +120,34 @@ def handle_give_item_request(data, player, game_state):
                 if not placed:
                     # Fallback Difensivo
                     err_msg = f"Lo zaino di {target_name} è pieno!"
-                else:
+                elif prev_recip_calc_ac is not None:
                     try:
                         from common.item_modifiers import compute_effective_ac
-                        recip_sheet["ac"] = compute_effective_ac(recip_sheet)
-                        target_player.ac = recip_sheet["ac"]
+                        new_recip_calc_ac = compute_effective_ac(recip_sheet)
+                        if new_recip_calc_ac != prev_recip_calc_ac:
+                            recip_sheet["ac"] = new_recip_calc_ac
+                            target_player.ac = new_recip_calc_ac
                     except Exception:
                         pass
             if not err_msg and sender_sheet:
-                try:
-                    from common.item_modifiers import compute_effective_ac
-                    sender_sheet["ac"] = compute_effective_ac(sender_sheet)
-                    player.ac = sender_sheet["ac"]
-                except Exception:
-                    pass
+                if removed_sender_item_id and isinstance(sender_sheet.get("weapons"), list):
+                    sender_sheet["weapons"] = [
+                        w for w in sender_sheet["weapons"]
+                        if not (
+                            isinstance(w, dict)
+                            and w.get("synced_from_inventory")
+                            and str(w.get("source_item_id", "") or "").strip() == removed_sender_item_id
+                        )
+                    ]
+                if prev_sender_calc_ac is not None:
+                    try:
+                        from common.item_modifiers import compute_effective_ac
+                        new_sender_calc_ac = compute_effective_ac(sender_sheet)
+                        if new_sender_calc_ac != prev_sender_calc_ac:
+                            sender_sheet["ac"] = new_sender_calc_ac
+                            player.ac = new_sender_calc_ac
+                    except Exception:
+                        pass
 
     if err_msg:
         if player and getattr(player, "conn", None):

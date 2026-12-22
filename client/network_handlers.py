@@ -528,9 +528,13 @@ class ClientNetworkHandlersMixin:
                             if self.active_character.inventory_grid[i] and self.active_character.inventory_grid[i].get("name") == it_name:
                                 self.active_character.inventory_grid[i] = None
                                 break
+                    if hasattr(self.active_character, "sync_weapons_from_inventory"):
+                        self.active_character.sync_weapons_from_inventory()
                     self.character_manager.save_characters()
                     if hasattr(self, 'stats_window') and self.stats_window and self.stats_window.winfo_exists():
                         self.stats_window.refresh_inventory_grid()
+                        if hasattr(self.stats_window, "refresh_weapons_list"):
+                            self.stats_window.refresh_weapons_list()
                     self.network.send(make_update_full_sheet_request(self.active_character.to_dict()))
                     self.show_toast(f"Il Dungeon Master ha APPROVATO la rimozione di '{it_name}' dallo zaino.", title="Rimozione Approvata", toast_type="info")
                     return
@@ -560,9 +564,13 @@ class ClientNetworkHandlersMixin:
                             break
                 if not placed:
                     self.active_character.inventory_grid.append(clean_item)
+                if hasattr(self.active_character, "sync_weapons_from_inventory"):
+                    self.active_character.sync_weapons_from_inventory()
                 self.character_manager.save_characters()
                 if hasattr(self, 'stats_window') and self.stats_window and self.stats_window.winfo_exists():
                     self.stats_window.refresh_inventory_grid()
+                    if hasattr(self.stats_window, "refresh_weapons_list"):
+                        self.stats_window.refresh_weapons_list()
                 if not is_shop_buy:
                     self.network.send(make_update_full_sheet_request(self.active_character.to_dict()))
             if str(reason or "") == "Acquisto Shop":
@@ -1087,9 +1095,23 @@ h1 {{ color: #F59E0B; border-bottom: 2px solid #D97706; padding-bottom: 8px; }}
                     break
 
         if placed:
+            prev_calc_ac = None
+            try:
+                from common.item_modifiers import compute_effective_ac
+                prev_calc_ac = compute_effective_ac(self.active_character)
+            except Exception:
+                pass
+            if hasattr(self.active_character, "sync_weapons_from_inventory"):
+                try:
+                    self.active_character.sync_weapons_from_inventory()
+                except Exception:
+                    pass
             if hasattr(self.active_character, "recalculate_ac"):
                 try:
-                    self.active_character.recalculate_ac()
+                    is_online = bool(getattr(self, "is_connected", False))
+                    new_calc_ac = compute_effective_ac(self.active_character) if prev_calc_ac is not None else None
+                    if not is_online or (prev_calc_ac is not None and new_calc_ac != prev_calc_ac):
+                        self.active_character.recalculate_ac()
                 except Exception:
                     pass
             self.character_manager.save_characters()

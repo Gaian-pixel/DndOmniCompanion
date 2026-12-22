@@ -209,7 +209,7 @@ def make_update_stats_request(hp, max_hp, initiative, conditions=None, temp_hp=N
     if name is not None: d["name"] = name
     return {"type": "UPDATE_STATS_REQUEST", "data": d}
 
-def make_player_stats_update(player_name, hp, max_hp, initiative, conditions=None, temp_hp=0, light_radius=None, light_color=None, active_effects=None, elevation=None, death_saves=None):
+def make_player_stats_update(player_name, hp, max_hp, initiative, conditions=None, temp_hp=0, light_radius=None, light_color=None, active_effects=None, elevation=None, death_saves=None, ac=None):
     if conditions is None: conditions = []
     d = {"name": player_name, "hp": hp, "max_hp": max_hp, "initiative": initiative, "conditions": conditions, "temp_hp": temp_hp}
     if light_radius is not None: d["light_radius"] = light_radius
@@ -217,6 +217,7 @@ def make_player_stats_update(player_name, hp, max_hp, initiative, conditions=Non
     if active_effects is not None: d["active_effects"] = active_effects
     if elevation is not None: d["elevation"] = int(elevation)
     if death_saves is not None: d["death_saves"] = death_saves
+    if ac is not None and not isinstance(ac, bool): d["ac"] = int(ac)
     return {"type": "PLAYER_STATS_UPDATE", "data": d}
 
 

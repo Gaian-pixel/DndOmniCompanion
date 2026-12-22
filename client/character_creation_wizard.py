@@ -458,7 +458,14 @@ class CharacterCreationWizardFrame(ttk.Frame):
                 pass
 
     def _save_current_step_data(self):
-        if self.current_step == 2:
+        if self.current_step == 0:
+            if hasattr(self, "subrace_var"):
+                self.char_data["subrace"] = str(self.subrace_var.get() or "").strip()
+            if hasattr(self, "high_elf_cantrip_var"):
+                self.char_data["high_elf_cantrip"] = str(self.high_elf_cantrip_var.get() or "").strip()
+            if hasattr(self, "draconic_ancestry_var"):
+                self.char_data["draconic_ancestry"] = str(self.draconic_ancestry_var.get() or "").strip()
+        elif self.current_step == 2:
             if hasattr(self, "gen_method_var"):
                 self.char_data["gen_method"] = self.gen_method_var.get()
             if hasattr(self, "rolled_pool"):
@@ -1017,8 +1024,29 @@ class CharacterCreationWizardFrame(ttk.Frame):
         he_cb1 = ttk.Combobox(sub_sel_frame, textvariable=self.he_bon1_var, values=he_stats, state="readonly", width=6)
         he_cb2 = ttk.Combobox(sub_sel_frame, textvariable=self.he_bon2_var, values=he_stats, state="readonly", width=6)
 
+        from common.starter_equipment import get_supported_wizard_cantrips
+        from common.character_schema import DRACONIC_ANCESTRY_TABLE
+        _wiz_cantrip_names = [c["name_it"] for c in get_supported_wizard_cantrips()]
+        _init_he_c = str(self.char_data.get("high_elf_cantrip") or "Luce").strip()
+        if _init_he_c not in _wiz_cantrip_names and _wiz_cantrip_names:
+            _init_he_c = "Luce" if "Luce" in _wiz_cantrip_names else _wiz_cantrip_names[0]
+        self.high_elf_cantrip_var = tk.StringVar(value=_init_he_c)
+        he_c_lbl = ttk.Label(sub_sel_frame, text="Trucchetto Mago (INT):", font=("Segoe UI", 9, "bold"), foreground=ACCENT_GOLD, style="Surface.TLabel")
+        he_c_cb = ttk.Combobox(sub_sel_frame, textvariable=self.high_elf_cantrip_var, values=_wiz_cantrip_names, state="readonly", width=20)
+
+        _drac_names = list(DRACONIC_ANCESTRY_TABLE.keys())
+        _init_drac = str(self.char_data.get("draconic_ancestry") or "Rosso").strip()
+        if _init_drac not in _drac_names:
+            _init_drac = "Rosso"
+        self.draconic_ancestry_var = tk.StringVar(value=_init_drac)
+        drac_lbl = ttk.Label(sub_sel_frame, text="Ascendenza Draconica:", font=("Segoe UI", 9, "bold"), foreground=ACCENT_GOLD, style="Surface.TLabel")
+        drac_cb = ttk.Combobox(sub_sel_frame, textvariable=self.draconic_ancestry_var, values=_drac_names, state="readonly", width=12)
+
         def _on_subrace_or_he_change(*_a):
-            self.char_data["subrace"] = self.subrace_var.get()
+            sub_val = self.subrace_var.get()
+            self.char_data["subrace"] = sub_val
+            self.char_data["high_elf_cantrip"] = self.high_elf_cantrip_var.get().strip()
+            self.char_data["draconic_ancestry"] = self.draconic_ancestry_var.get().strip()
             b1 = self.he_bon1_var.get()
             b2 = self.he_bon2_var.get()
             if b1 == b2:
@@ -1028,10 +1056,19 @@ class CharacterCreationWizardFrame(ttk.Frame):
                         self.he_bon2_var.set(b2)
                         break
             self.char_data["half_elf_bonuses"] = [b1, b2]
+            if translate_race(self.race_var.get(), "it") == "Elfo":
+                if "alto" in sub_val.lower() or "high" in sub_val.lower():
+                    he_c_lbl.pack(side=tk.LEFT, padx=(10, 4))
+                    he_c_cb.pack(side=tk.LEFT, padx=2)
+                else:
+                    he_c_lbl.pack_forget()
+                    he_c_cb.pack_forget()
 
         self.subrace_var.trace_add("write", _on_subrace_or_he_change)
         self.he_bon1_var.trace_add("write", _on_subrace_or_he_change)
         self.he_bon2_var.trace_add("write", _on_subrace_or_he_change)
+        self.high_elf_cantrip_var.trace_add("write", _on_subrace_or_he_change)
+        self.draconic_ancestry_var.trace_add("write", _on_subrace_or_he_change)
 
         # Barra Opzionale Tasha's Cauldron of Everything: Personalizzazione Origine (TCE p. 7)
         tasha_frame = ttk.Frame(parent, style="Surface.TFrame", padding=(10, 5))
@@ -1220,12 +1257,20 @@ class CharacterCreationWizardFrame(ttk.Frame):
                     sub_cb.config(values=sub_names)
                     sub_lbl.pack(side=tk.LEFT, padx=(5, 8))
                     sub_cb.pack(side=tk.LEFT, padx=4)
+                    if r == "Elfo" and ("alto" in self.subrace_var.get().lower() or "high" in self.subrace_var.get().lower()):
+                        he_c_lbl.pack(side=tk.LEFT, padx=(10, 4))
+                        he_c_cb.pack(side=tk.LEFT, padx=2)
                     sub_sel_frame.pack(fill=tk.X, pady=(0, 8), before=card)
                 elif r == "Mezzelfo":
                     self.subrace_var.set("")
                     he_lbl.pack(side=tk.LEFT, padx=(5, 8))
                     he_cb1.pack(side=tk.LEFT, padx=4)
                     he_cb2.pack(side=tk.LEFT, padx=4)
+                    sub_sel_frame.pack(fill=tk.X, pady=(0, 8), before=card)
+                elif r == "Draconide":
+                    self.subrace_var.set("")
+                    drac_lbl.pack(side=tk.LEFT, padx=(5, 8))
+                    drac_cb.pack(side=tk.LEFT, padx=4)
                     sub_sel_frame.pack(fill=tk.X, pady=(0, 8), before=card)
                 else:
                     self.subrace_var.set("")
@@ -2269,7 +2314,17 @@ class CharacterCreationWizardFrame(ttk.Frame):
     def finish_creation(self):
         c = Character(name=self.char_data["name"], campaign=self.char_data["campaign"])
         c.race = self.char_data["race"]
+        chosen_subrace = str(self.char_data.get("subrace") or "").strip()
+        c.subrace = chosen_subrace
+        c.origin_place = str(self.char_data.get("origin_place") or "").strip()
+        c.high_elf_cantrip = str(self.char_data.get("high_elf_cantrip") or "").strip()
+        from common.character_schema import normalize_draconic_ancestry
+        c.draconic_ancestry = normalize_draconic_ancestry(self.char_data.get("draconic_ancestry") or "")
         c.char_class = self.char_data["char_class"]
+        from common.character_schema import compute_barbarian_rage_max
+        _init_rage = compute_barbarian_rage_max(c)
+        c.class_resources["rage_max"] = _init_rage
+        c.class_resources["rage_current"] = _init_rage
         c.background = self.char_data["background"]
         c.background_feature_name = self.char_data.get("background_feature_name", "")
         c.background_feature_desc = self.char_data.get("background_feature_desc", "")
@@ -2288,7 +2343,7 @@ class CharacterCreationWizardFrame(ttk.Frame):
         c.level = 1
         
         # Calcolo attributi = array + bonus razza (+ eventuale sottorazza o scelta Mezzelfo)
-        race_info = RACES.get(c.race, RACES["Umano"])
+        race_info = RACES.get(c.race, RACES.get(translate_race(c.race, "it"), RACES["Umano"]))
         effective_bonuses = dict(race_info.get("bonuses", {}))
         if c.race == "Mezzelfo":
             effective_bonuses = {"CAR": 2}
@@ -2302,9 +2357,37 @@ class CharacterCreationWizardFrame(ttk.Frame):
                     if he_k != "CAR" and he_k in ATTRIBUTES:
                         effective_bonuses[he_k] = effective_bonuses.get(he_k, 0) + int(he_v)
 
-        chosen_subrace = self.char_data.get("subrace", "")
         subraces_dict = race_info.get("subraces", {})
-        subrace_info = subraces_dict.get(chosen_subrace, {}) if chosen_subrace else {}
+        _subrace_en_to_it = {
+            "hill dwarf": "Nano delle Colline",
+            "mountain dwarf": "Nano delle Montagne",
+            "gray dwarf": "Nano Grigio (Duergar)",
+            "duergar": "Nano Grigio (Duergar)",
+            "high elf": "Alto Elfo",
+            "wood elf": "Elfo dei Boschi",
+            "dark elf": "Elfo Oscuro (Drow)",
+            "drow": "Elfo Oscuro (Drow)",
+            "lightfoot halfling": "Halfling Piedelesto",
+            "stout halfling": "Halfling Tozzo",
+            "ghostwise halfling": "Halfling Spettrale",
+            "rock gnome": "Gnomo delle Rocce",
+            "forest gnome": "Gnomo delle Foreste",
+            "deep gnome": "Gnomo del Profondo (Svirfneblin)",
+            "svirfneblin": "Gnomo del Profondo (Svirfneblin)",
+        }
+        subrace_info = {}
+        if chosen_subrace and isinstance(subraces_dict, dict):
+            subrace_info = subraces_dict.get(chosen_subrace, {})
+            if not subrace_info:
+                cs_low = chosen_subrace.lower()
+                alias_it = _subrace_en_to_it.get(cs_low)
+                if alias_it and alias_it in subraces_dict:
+                    subrace_info = subraces_dict[alias_it]
+                else:
+                    for sk, sv in subraces_dict.items():
+                        if sk.lower() == cs_low:
+                            subrace_info = sv
+                            break
         for sub_k, sub_v in subrace_info.get("bonuses", {}).items():
             if sub_k not in race_info.get("bonuses", {}):
                 effective_bonuses[sub_k] = effective_bonuses.get(sub_k, 0) + int(sub_v)
@@ -2341,8 +2424,11 @@ class CharacterCreationWizardFrame(ttk.Frame):
             c.subclass = chosen_subclass.split("(")[0].strip()
 
         # Calcolo HP e Dado Vita (incluso eventuale bonus sottorazza es. Nano delle Colline +1 PF e Stregone Draconico +1 PF)
+        from common.character_schema import has_dwarven_toughness
         class_info = CLASSES.get(c.char_class, CLASSES["Guerriero"])
         hp_sub_bonus = int(subrace_info.get("hp_bonus", 0))
+        if hp_sub_bonus == 0 and has_dwarven_toughness(c):
+            hp_sub_bonus = 1
         if "dracon" in str(getattr(c, "subclass", "")).lower():
             hp_sub_bonus += 1
         c.hp_max = class_info["hd"] + con_mod + hp_sub_bonus
@@ -2372,15 +2458,11 @@ class CharacterCreationWizardFrame(ttk.Frame):
                 if r not in c.damage_resistances:
                     c.damage_resistances.append(r)
         elif "draconide" in race_lower or "dragonborn" in race_lower:
-            sub_low = str(chosen_subrace).lower() + " " + str(self.char_data.get("draconic_ancestry", "")).lower()
-            if any(k in sub_low for k in ["blu", "blue", "bronzo", "bronze"]):
-                res_type = "Fulmine"
-            elif any(k in sub_low for k in ["nero", "black", "rame", "copper"]):
-                res_type = "Acido"
-            elif any(k in sub_low for k in ["bianco", "white", "argento", "silver"]):
-                res_type = "Freddo"
-            elif any(k in sub_low for k in ["verde", "green"]):
-                res_type = "Veleno"
+            from common.character_schema import DRACONIC_ANCESTRY_TABLE, normalize_draconic_ancestry
+            anc_key = normalize_draconic_ancestry(c.draconic_ancestry or self.char_data.get("draconic_ancestry", "") or chosen_subrace)
+            if anc_key and anc_key in DRACONIC_ANCESTRY_TABLE:
+                c.draconic_ancestry = anc_key
+                res_type = DRACONIC_ANCESTRY_TABLE[anc_key]["damage_type"]
             else:
                 res_type = "Fuoco"
             if res_type not in c.damage_resistances:
@@ -2449,22 +2531,35 @@ class CharacterCreationWizardFrame(ttk.Frame):
                     it["_coins_synced"] = True
                     break
 
-        # Aggiungi cimelio all'inventario
+        # Aggiungi cimelio all'inventario autorevole (inventory_grid con item_id stabile)
         if c.trinket:
+            from common.character_schema import ensure_inventory_item_id
             trinket_item = {
                 "name": f"Cimelio: {c.trinket[:25]}...",
                 "type": "Cimelio",
                 "desc": c.trinket,
                 "qty": 1,
-                "weight": 0.5
+                "weight": 0.5,
+                "container": "backpack",
             }
-            if hasattr(c, "inventory") and isinstance(c.inventory, list):
-                c.inventory.append(trinket_item)
+            ensure_inventory_item_id(trinket_item)
             if hasattr(c, "inventory_grid") and isinstance(c.inventory_grid, list):
+                placed = False
                 for idx in range(len(c.inventory_grid)):
                     if c.inventory_grid[idx] is None:
                         c.inventory_grid[idx] = trinket_item
+                        placed = True
                         break
+                if not placed:
+                    c.inventory_grid.append(trinket_item)
+
+        # Garantisce un item_id stabile e univoco su ogni oggetto iniziale in inventory_grid
+        if hasattr(c, "inventory_grid") and isinstance(c.inventory_grid, list):
+            from common.character_schema import ensure_inventory_item_id
+            _seen_init_ids = set()
+            for _it in c.inventory_grid:
+                if isinstance(_it, dict):
+                    ensure_inventory_item_id(_it, _seen_init_ids)
 
         # Competenze nelle abilità conferite dalla razza e dal background (con sostituzione automatica in caso di sovrapposizione PHB p. 125)
         extra_skills = list(race_info.get("racial_skills", [])) + list(self.char_data.get("background_skills", []))
